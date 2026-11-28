@@ -95,7 +95,41 @@ public final class DICOMAssociation: Sendable {
         _ item: DICOMRetrieveItem, priority: DICOMCommand.Priority = .medium,
         moveOriginator: (aeTitle: String, messageID: UInt16)? = nil
     ) async throws -> DICOMStatus {
-        let (context, payload) = try prepare(item)
+        try await send(item, priority: priority, moveOriginator: moveOriginator, decompressing: false).status
+    }
+
+    /// What a C-STORE did: the status, and the Transfer Syntax the data set
+    /// was sent in.
+    public struct StoreResult: Sendable, Equatable {
+        public let status: DICOMStatus
+        /// The Transfer Syntax of the context the data set was sent on.
+        public let transferSyntaxUID: String
+        /// Whether the encapsulated Pixel Data was decompressed to be sent.
+        public let decompressed: Bool
+    }
+
+    /// C-STORE of an instance (PS3.7 9.1.1), saying how it was sent.
+    ///
+    /// The data set is sent as encoded when a context accepted its transfer
+    /// syntax, and converted otherwise between uncompressed transfer
+    /// syntaxes. With `decompressing`, an instance whose compressed syntax no
+    /// context accepted is decompressed (``DICOMDecompression``) and sent on
+    /// an uncompressed context of its class (PS3.4 B.4.1, PS3.5 8.2).
+    ///
+    /// - Parameters:
+    ///   - item: the instance.
+    ///   - priority: the priority of the request.
+    ///   - moveOriginator: the C-MOVE this sub-operation belongs to.
+    ///   - decompressing: whether to decompress an instance no context
+    ///     accepts as encoded.
+    /// - Returns: the status of the response and the syntax sent.
+    /// - Throws: `DICOMNetworkError.noPresentationContext` without a usable
+    ///   context, a codec error when a frame cannot be decoded.
+    public func send(
+        _ item: DICOMRetrieveItem, priority: DICOMCommand.Priority = .medium,
+        moveOriginator: (aeTitle: String, messageID: UInt16)? = nil, decompressing: Bool
+    ) async throws -> StoreResult {
+        let (context, payload, decompressed) = try prepare(item, decompressing: decompressing)
         var command = DICOMCommand(field: .cStoreRequest, hasDataSet: true)
         command.affectedSOPClassUID = item.sopClassUID
         command.affectedSOPInstanceUID = item.sopInstanceUID
@@ -107,7 +141,8 @@ public final class DICOMAssociation: Sendable {
         while let response = try await queue.next() { last = response }
         guard let last else { throw DICOMNetworkError.connectionClosed }
         try Self.check(last, answers: command)
-        return last.command.statusValue ?? .success
+        return StoreResult(status: last.command.statusValue ?? .success, transferSyntaxUID: context.transferSyntax,
+                           decompressed: decompressed)
     }
 
     /// C-STORE of a data set.
@@ -130,9 +165,10 @@ public final class DICOMAssociation: Sendable {
          TransferSyntax.explicitVRBigEndian, TransferSyntax.deflatedExplicitVRLittleEndian].contains(uid)
     }
 
-    /// The context to send an item on and its bytes in that context's
-    /// transfer syntax.
-    func prepare(_ item: DICOMRetrieveItem) throws -> (DICOMAcceptedPresentationContext, DICOMDataSetPayload) {
+    /// The context to send an item on, its bytes in that context's transfer
+    /// syntax, and whether they were decompressed.
+    func prepare(_ item: DICOMRetrieveItem, decompressing: Bool) throws
+        -> (DICOMAcceptedPresentationContext, DICOMDataSetPayload, Bool) {
         // The item's own syntax, else, for an uncompressed item, any
         // uncompressed one: another context of the class may hold a
         // compressed syntax the item cannot be converted to.
@@ -140,13 +176,25 @@ public final class DICOMAssociation: Sendable {
             ? [TransferSyntax.explicitVRLittleEndian, TransferSyntax.implicitVRLittleEndian,
                TransferSyntax.deflatedExplicitVRLittleEndian, TransferSyntax.explicitVRBigEndian] : []
         let context = try context(for: item.sopClassUID, preferring: [item.transferSyntaxUID] + fallbacks)
-        if context.transferSyntax == item.transferSyntaxUID { return (context, item.payload) }
-        guard Self.isUncompressed(item.transferSyntaxUID), Self.isUncompressed(context.transferSyntax) else {
+        if context.transferSyntax == item.transferSyntaxUID { return (context, item.payload, false) }
+        if Self.isUncompressed(item.transferSyntaxUID), Self.isUncompressed(context.transferSyntax) {
+            let dataSet = try DICOMDataSetCoding.decode(item.payload.data(), transferSyntax: item.transferSyntaxUID)
+            let converted = try DICOMDataSetCoding.encode(dataSet, transferSyntax: context.transferSyntax)
+            return (context, DICOMDataSetPayload(data: converted), false)
+        }
+        // A compressed instance no context accepts as encoded: decompressed,
+        // on an uncompressed context of its class, when asked.
+        guard decompressing, DICOMDecompression.canDecompress(item.transferSyntaxUID),
+              let uncompressed = try? self.context(for: item.sopClassUID, preferring: [
+                  TransferSyntax.explicitVRLittleEndian, TransferSyntax.implicitVRLittleEndian,
+                  TransferSyntax.deflatedExplicitVRLittleEndian, TransferSyntax.explicitVRBigEndian]),
+              Self.isUncompressed(uncompressed.transferSyntax) else {
             throw DICOMNetworkError.noPresentationContext(abstractSyntax: item.sopClassUID)
         }
-        let dataSet = try DICOMDataSetCoding.decode(item.payload.data(), transferSyntax: item.transferSyntaxUID)
-        let converted = try DICOMDataSetCoding.encode(dataSet, transferSyntax: context.transferSyntax)
-        return (context, DICOMDataSetPayload(data: converted))
+        let decompressed = try DICOMDecompression.decompressed(item)
+        if uncompressed.transferSyntax == decompressed.transferSyntaxUID { return (uncompressed, decompressed.payload, true) }
+        let dataSet = try DICOMDataSetCoding.decode(decompressed.payload.data(), transferSyntax: decompressed.transferSyntaxUID)
+        return (uncompressed, DICOMDataSetPayload(data: try DICOMDataSetCoding.encode(dataSet, transferSyntax: uncompressed.transferSyntax)), true)
     }
 
     /// C-FIND (PS3.7 9.1.2): the matches, as they arrive. Stopping the

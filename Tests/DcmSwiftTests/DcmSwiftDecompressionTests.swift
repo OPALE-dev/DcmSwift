@@ -1,0 +1,103 @@
+import XCTest
+import NIOConcurrencyHelpers
+@testable import DcmSwift
+
+/// Decompressing instances for a receiver that accepts only uncompressed
+/// Transfer Syntaxes (PS3.4 B.4.1, PS3.5 8.2, PS3.3 C.7.6.1.1.5).
+final class DcmSwiftDecompressionTests: XCTestCase {
+    private func corpus(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Corpus/\(name)")
+    }
+
+    /// The frames of an instance as its decoder gives them.
+    private func decodedFrames(_ url: URL) throws -> (Data, DICOMPixelDescription) {
+        let item = try DICOMRetrieveItem(file: url)
+        let dataSet = try DICOMDataSetCoding.decode(item.payload.data(), transferSyntax: item.transferSyntaxUID)
+        dataSet.transferSyntax = TransferSyntax(item.transferSyntaxUID)
+        let encapsulated = try DICOMEncapsulatedPixelData(dataset: dataSet)
+        var data = Data()
+        var description: DICOMPixelDescription?
+        for frame in 0..<encapsulated.description.numberOfFrames {
+            let decoded = try encapsulated.decodedFrame(frame)
+            description = description ?? decoded.description
+            data.append(decoded.data)
+        }
+        return (data, try XCTUnwrap(description))
+    }
+
+    func testDecompressedInstancesHoldTheDecodedFrames() throws {
+        for name in ["US_JPEGBaseline_SINGLE_YBR_FULL_422_8.dcm", "US_JPEGBaseline_MULTI_YBR_FULL_422_8.dcm",
+                     "US_RLELossless_MULTI_PALETTE_COLOR_8.dcm", "MR_JPEGLossless_SINGLE_MONOCHROME2_16.dcm",
+                     "CT_JPEGLosslessSV1_SINGLE_MONOCHROME2_16.dcm"] {
+            let url = corpus(name)
+            let item = try DICOMRetrieveItem(file: url)
+            XCTAssertTrue(DICOMDecompression.canDecompress(item.transferSyntaxUID), name)
+            let (frames, description) = try decodedFrames(url)
+            let decompressed = try DICOMDecompression.decompressed(item)
+            XCTAssertEqual(decompressed.transferSyntaxUID, TransferSyntax.explicitVRLittleEndian)
+            XCTAssertEqual(decompressed.sopInstanceUID, item.sopInstanceUID)
+            let dataSet = try DICOMDataSetCoding.decode(decompressed.payload.data(), transferSyntax: decompressed.transferSyntaxUID)
+            var pixels = try XCTUnwrap(dataSet.element(forTagName: "PixelData")?.data, name)
+            if pixels.count == frames.count + 1 { pixels.removeLast() }
+            XCTAssertEqual(pixels, frames, name)
+            XCTAssertEqual(dataSet.string(forTag: "PhotometricInterpretation"), description.photometricInterpretation.rawValue, name)
+            let lossy = name.contains("Baseline")
+            XCTAssertEqual(dataSet.string(forTag: "LossyImageCompression"), lossy ? "01" : nil, name)
+            if lossy { XCTAssertEqual(dataSet.string(forTag: "LossyImageCompressionMethod"), "ISO_10918_1") }
+        }
+        // JPEG Baseline in YBR_FULL_422 comes out RGB.
+        let ybr = try DICOMDecompression.decompressed(try DICOMRetrieveItem(file: corpus("US_JPEGBaseline_SINGLE_YBR_FULL_422_8.dcm")))
+        let dataSet = try DICOMDataSetCoding.decode(ybr.payload.data(), transferSyntax: ybr.transferSyntaxUID)
+        XCTAssertEqual(dataSet.string(forTag: "PhotometricInterpretation"), "RGB")
+        XCTAssertFalse(DICOMDecompression.canDecompress(TransferSyntax.explicitVRLittleEndian))
+        XCTAssertThrowsError(try DICOMDecompression.decompressed(try DICOMRetrieveItem(file: corpus("CT_ExplicitVRLittleEndian_SINGLE_MONOCHROME2_16.dcm"))))
+    }
+
+    func testStoreDecompressesWhenOnlyUncompressedIsAccepted() async throws {
+        final class Storage: DICOMStorageService, @unchecked Sendable {
+            let received = NIOLockedValueBox<[DICOMReceivedInstance]>([])
+            func store(_ instance: DICOMReceivedInstance, context: DICOMServiceContext) async throws -> DICOMStatus {
+                received.withLockedValue { $0.append(instance) }
+                return .success
+            }
+        }
+        let storage = Storage()
+        var configuration = DICOMServerConfiguration(
+            aeTitle: "SCP", host: "127.0.0.1", port: 0,
+            timeouts: DICOMNetworkTimeouts(connect: .seconds(5), artim: .seconds(5), idle: .seconds(20)))
+        configuration.storageTransferSyntaxes = [TransferSyntax.explicitVRLittleEndian, TransferSyntax.implicitVRLittleEndian]
+        let server = try DICOMServer(configuration: configuration, storage: storage)
+        let ready = AsyncStream<Int>.makeStream()
+        let task = Task { try await server.run { ready.continuation.yield($0) } }
+        defer { task.cancel() }
+        var iterator = ready.stream.makeAsyncIterator()
+        let next = await iterator.next()
+        let port = try XCTUnwrap(next)
+        let client = try DICOMClient(configuration: DICOMClientConfiguration(
+            aeTitle: "SCU", timeouts: DICOMNetworkTimeouts(connect: .seconds(5), artim: .seconds(5), idle: .seconds(20))))
+        let url = corpus("US_JPEGBaseline_SINGLE_YBR_FULL_422_8.dcm")
+        let item = try DICOMRetrieveItem(file: url)
+        try await client.withAssociation(
+            to: DICOMRemoteNode(aeTitle: "SCP", host: "127.0.0.1", port: port),
+            presentationContexts: DICOMPresentationContextProposal.proposals(for: [item])
+        ) { association in
+            // As stored: no context.
+            do {
+                _ = try await association.store(item)
+                XCTFail("sent compressed")
+            } catch DICOMNetworkError.noPresentationContext {}
+            let result = try await association.send(item, decompressing: true)
+            XCTAssertEqual(result.status, .success)
+            XCTAssertTrue(result.decompressed)
+            XCTAssertTrue([TransferSyntax.explicitVRLittleEndian, TransferSyntax.implicitVRLittleEndian].contains(result.transferSyntaxUID))
+        }
+        let received = try XCTUnwrap(storage.received.withLockedValue { $0 }.first)
+        XCTAssertNotEqual(received.transferSyntaxUID, item.transferSyntaxUID)
+        let dataSet = try DICOMDataSetCoding.decode(received.payload.data(), transferSyntax: received.transferSyntaxUID)
+        let (frames, _) = try decodedFrames(url)
+        var pixels = try XCTUnwrap(dataSet.element(forTagName: "PixelData")?.data)
+        if pixels.count == frames.count + 1 { pixels.removeLast() }
+        XCTAssertEqual(pixels, frames)
+        XCTAssertEqual(dataSet.string(forTag: "LossyImageCompression"), "01")
+    }
+}

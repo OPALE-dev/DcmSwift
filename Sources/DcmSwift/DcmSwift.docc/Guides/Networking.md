@@ -35,7 +35,10 @@ Syntaxes one per context and the uncompressed ones together, so the file is
 sent as encoded or converted between uncompressed syntaxes.
 `proposals(for:uncompressed:)` narrows the uncompressed ones: given
 `[TransferSyntax.implicitVRLittleEndian]` alone, every uncompressed instance
-is sent in Implicit VR Little Endian.
+is sent in Implicit VR Little Endian. A receiver that refuses a compressed
+syntax refuses the instance; `send(_:decompressing: true)` decompresses it
+instead (``DICOMDecompression``) and sends it on an uncompressed context, and
+its result gives the syntax sent.
 
 ## Query and retrieve
 

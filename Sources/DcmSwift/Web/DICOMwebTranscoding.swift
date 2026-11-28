@@ -60,31 +60,7 @@ enum DICOMwebTranscoding {
     /// Replaces encapsulated Pixel Data by its decoded frames, and the Image
     /// Pixel attributes by those of the decoded frames.
     static func decompress(_ dataSet: DataSet, from transferSyntax: String) throws {
-        dataSet.transferSyntax = TransferSyntax(transferSyntax)
-        let encapsulated = try DICOMEncapsulatedPixelData(dataset: dataSet)
-        var pixels = Data()
-        var decoded: DICOMPixelDescription?
-        for frame in 0..<encapsulated.description.numberOfFrames {
-            let result = try encapsulated.decodedFrame(frame)
-            decoded = decoded ?? result.description
-            pixels.append(result.data)
-        }
-        guard let decoded else { throw DICOMCommandError("no frame to decode") }
-        if pixels.count % 2 == 1 { pixels.append(0) }
-        if let element = dataSet.element(forTagName: "PixelData") { _ = dataSet.remove(dataElement: element) }
-        _ = dataSet.set(value: decoded.photometricInterpretation.rawValue, forTagName: "PhotometricInterpretation")
-        _ = dataSet.set(value: UInt16(decoded.bitsAllocated), forTagName: "BitsAllocated")
-        _ = dataSet.set(value: UInt16(decoded.bitsStored), forTagName: "BitsStored")
-        _ = dataSet.set(value: UInt16(decoded.highBit), forTagName: "HighBit")
-        _ = dataSet.set(value: UInt16(decoded.samplesPerPixel), forTagName: "SamplesPerPixel")
-        if decoded.samplesPerPixel > 1 {
-            _ = dataSet.set(value: UInt16(decoded.planarConfiguration), forTagName: "PlanarConfiguration")
-        }
-        guard let element = dataSet.set(value: pixels, forTagName: "PixelData") else {
-            throw DICOMCommandError("cannot set the decoded Pixel Data")
-        }
-        element.vr = decoded.bitsAllocated > 8 ? .OW : .OB
-        dataSet.transferSyntax = TransferSyntax(TransferSyntax.explicitVRLittleEndian)
+        try DICOMDecompression.decompress(dataSet, from: transferSyntax)
     }
 
     /// The data set of an instance.
