@@ -49,3 +49,10 @@ palettes-pydicom.json gives the 256 red, green and blue entries of each
 well-known color palette of PS3.6 annex B, by SOP Instance UID, as pydicom
 3.0.2 expands the palette files it distributes
 (pydicom.pixels.apply_color_lut on the inputs 0 to 255).
+
+grayscale-*.dcm are synthetic 64 x 1 grayscale images written by pydicom
+3.0.2 (Scripts/crosscheck/grayscale_pipeline.py): rescale and window, Modality
+and VOI LUTs, MONOCHROME1 with a SIGMOID window, LINEAR_EXACT with an INVERSE
+Presentation LUT Shape, and a Presentation LUT Sequence. grayscale-pydicom.json
+holds, per pixel, the output of each stage as pydicom computes it
+(apply_modality_lut, apply_voi_lut, apply_presentation_lut).

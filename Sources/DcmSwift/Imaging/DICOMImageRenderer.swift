@@ -99,13 +99,18 @@ public struct DICOMRenderingOptions: Equatable, Sendable {
     /// Colors a grayscale image after its VOI and its inversion; color
     /// images are not changed.
     public var palette: DICOMColorPalette?
+    /// The stages of the grayscale pipeline applied; the others pass their
+    /// input through. Without ``DICOMGrayscalePipeline/Stages/polarity``,
+    /// MONOCHROME1 is shown as MONOCHROME2, whatever ``honorsMonochrome1``.
+    public var stages: DICOMGrayscalePipeline.Stages
 
     public init(voi: DICOMVOISelection = .automatic, honorsMonochrome1: Bool = true, inverts: Bool = false,
-                palette: DICOMColorPalette? = nil) {
+                palette: DICOMColorPalette? = nil, stages: DICOMGrayscalePipeline.Stages = .all) {
         self.voi = voi
         self.honorsMonochrome1 = honorsMonochrome1
         self.inverts = inverts
         self.palette = palette
+        self.stages = stages
     }
 }
 
@@ -303,23 +308,45 @@ public struct DICOMImageRenderer {
         return stored.map { Double($0) * slope + intercept }
     }
 
-    private func renderGrayscale(
-        frame: Int, source: (pixels: DICOMNativePixelData, index: Int), options: DICOMRenderingOptions
-    ) throws -> DICOMRenderedImage {
-        let modalityLUT = try modalityLookupTable
-        let (slope, intercept) = try rescale(frame: frame)
+    /// The grayscale pipeline of a frame, its VOI resolved from the options.
+    ///
+    /// - Parameters:
+    ///   - frame: The frame, whose Functional Groups give its rescale and windows.
+    ///   - options: The VOI selection, the polarity and the inversion asked.
+    public func grayscalePipeline(frame: Int = 0, options: DICOMRenderingOptions = DICOMRenderingOptions()) throws
+        -> DICOMGrayscalePipeline {
+        let source = try source(of: frame)
+        return try grayscalePipeline(frame: frame, source: source, options: options, values: nil)
+    }
 
-        // The possible range of the Modality output (PS3.3 C.11.1.1.1).
+    private func grayscalePipeline(
+        frame: Int, source: (pixels: DICOMNativePixelData, index: Int), options: DICOMRenderingOptions,
+        values: [Double]?
+    ) throws -> DICOMGrayscalePipeline {
+        guard source.pixels.description.photometricInterpretation.isMonochrome else {
+            throw DICOMPixelDataError.unsupportedPhotometricInterpretation(
+                source.pixels.description.photometricInterpretation.rawValue)
+        }
+        let stored = description.storedValueRange
+        let storedRange = Double(stored.lowerBound)...Double(stored.upperBound)
+        let modality: DICOMGrayscalePipeline.Modality
         let possibleRange: ClosedRange<Double>
-        if let modalityLUT {
-            possibleRange = 0...Double(modalityLUT.maximumEntryValue)
+        if description.sampleFormat != .integer {
+            modality = .none
+            possibleRange = storedRange
+        } else if let lut = try modalityLookupTable {
+            let type = scope.items("ModalityLUTSequence").first
+                .flatMap { DICOMAttributeScope(item: $0).strings("ModalityLUTType").first }
+            modality = .lookupTable(lut, type: type)
+            // The possible range of the Modality output (PS3.3 C.11.1.1.1).
+            possibleRange = 0...Double(lut.maximumEntryValue)
         } else {
-            let stored = description.storedValueRange
-            let ends = [Double(stored.lowerBound) * slope + intercept, Double(stored.upperBound) * slope + intercept]
+            let (slope, intercept) = try rescale(frame: frame)
+            let source = macro("PixelValueTransformationSequence", frame: frame) ?? scope
+            modality = .rescale(slope: slope, intercept: intercept, type: source.strings("RescaleType").first)
+            let ends = [storedRange.lowerBound * slope + intercept, storedRange.upperBound * slope + intercept]
             possibleRange = ends.min()!...ends.max()!
         }
-
-        let values = try modalityValues(frame: frame, source: source)
 
         var selection = options.voi
         if selection == .automatic {
@@ -334,41 +361,60 @@ public struct DICOMImageRenderer {
                 selection = .minimumMaximum
             }
         }
-
-        let voi: (Double) -> Double
+        let voi: DICOMGrayscalePipeline.VOI
         switch selection {
         case .automatic:
             preconditionFailure("resolved above")
         case .window(let window):
             try window.validate()
-            voi = { window.apply($0) }
+            voi = .window(window)
         case .lookupTable(let index):
-            let lut = try voiLookupTable(index: index, signedInput: possibleRange.lowerBound < 0)
-            let scale = 255 / Double(lut.maximumEntryValue)
-            voi = { Double(lut.entry(for: Int($0.rounded(.down)))) * scale }
+            let table = try voiLookupTable(index: index, signedInput: possibleRange.lowerBound < 0)
+            let explanation = DICOMAttributeScope(item: scope.items("VOILUTSequence")[index]).strings("LUTExplanation").first
+            voi = .lookupTable(index: index, table: table, explanation: explanation)
         case .identity:
-            voi = Self.linearMap(possibleRange)
+            voi = .identity(possibleRange)
         case .minimumMaximum:
-            let finite = values.filter(\.isFinite)
-            let range = (finite.min() ?? 0)...(finite.max() ?? 0)
-            voi = Self.linearMap(range)
+            let finite = (try values ?? modalityValues(frame: frame, source: source)).filter(\.isFinite)
+            voi = .minimumMaximum((finite.min() ?? 0)...(finite.max() ?? 0))
         }
 
-        let invert = (options.honorsMonochrome1 && source.pixels.description.photometricInterpretation == .monochrome1) != options.inverts
-        try description.limits.checkBuffer(count: values.count, bytesPerElement: 1)
-        let pixels = values.map { value -> UInt8 in
-            let output = value.isFinite ? voi(value) : 0
-            let byte = UInt8(clamping: Int(min(max(output, 0), 255).rounded()))
-            return invert ? 255 - byte : byte
+        let presentation: DICOMGrayscalePipeline.Presentation
+        if let item = scope.items("PresentationLUTSequence").first {
+            let lut = DICOMAttributeScope(item: item)
+            guard let descriptor = lut.element("LUTDescriptor") else {
+                throw DICOMPixelDataError.invalidLookupTable("PresentationLUTSequence", "missing LUT Descriptor")
+            }
+            presentation = .lookupTable(try DICOMLookupTable(
+                descriptor: descriptor, data: lut.element("LUTData"), signedFirstValue: false, name: "PresentationLUTSequence"))
+        } else if scope.strings("PresentationLUTShape").first == "INVERSE" {
+            presentation = .inverse
+        } else {
+            presentation = .identity
         }
-        let gray = DICOMRenderedImage(width: description.columns, height: description.rows, format: .gray8, pixels: pixels)
-        return options.palette?.apply(to: gray) ?? gray
+        return DICOMGrayscalePipeline(
+            modality: modality, modalityRange: possibleRange, storedRange: storedRange, voi: voi,
+            presentation: presentation,
+            isMonochrome1: options.honorsMonochrome1 && source.pixels.description.photometricInterpretation == .monochrome1,
+            inverts: options.inverts)
     }
 
-    private static func linearMap(_ range: ClosedRange<Double>) -> (Double) -> Double {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0 else { return { $0 > range.lowerBound ? 255 : 0 } }
-        return { ($0 - range.lowerBound) / span * 255 }
+    private func renderGrayscale(
+        frame: Int, source: (pixels: DICOMNativePixelData, index: Int), options: DICOMRenderingOptions
+    ) throws -> DICOMRenderedImage {
+        let inputs: [Double]
+        if description.sampleFormat != .integer {
+            inputs = try source.pixels.floatingPointValues(frame: source.index)
+        } else {
+            inputs = try source.pixels.storedValues(frame: source.index).map(Double.init)
+        }
+        let values = options.voi == .minimumMaximum || (options.voi == .automatic && description.sampleFormat != .integer)
+            ? try modalityValues(frame: frame, source: source) : nil
+        let pipeline = try grayscalePipeline(frame: frame, source: source, options: options, values: values)
+        try description.limits.checkBuffer(count: inputs.count, bytesPerElement: 1)
+        let pixels = pipeline.display(inputs, stages: options.stages)
+        let gray = DICOMRenderedImage(width: description.columns, height: description.rows, format: .gray8, pixels: pixels)
+        return options.palette?.apply(to: gray) ?? gray
     }
 
     private func renderColor(source: (pixels: DICOMNativePixelData, index: Int)) throws -> DICOMRenderedImage {
