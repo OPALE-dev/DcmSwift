@@ -56,3 +56,9 @@ and VOI LUTs, MONOCHROME1 with a SIGMOID window, LINEAR_EXACT with an INVERSE
 Presentation LUT Shape, and a Presentation LUT Sequence. grayscale-pydicom.json
 holds, per pixel, the output of each stage as pydicom computes it
 (apply_modality_lut, apply_voi_lut, apply_presentation_lut).
+
+color-*.dcm are synthetic 16 x 2 color images written by pydicom 3.0.2
+(Scripts/crosscheck/color_pipeline.py): YBR_FULL with Planar Configuration 1,
+YBR_FULL_422, and PALETTE COLOR with segmented 16-bit palettes.
+color-pydicom.json holds, per pixel, the stored samples and the RGB that
+pydicom's convert_color_space or apply_color_lut returns.

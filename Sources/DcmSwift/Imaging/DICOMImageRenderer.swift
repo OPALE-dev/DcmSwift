@@ -103,14 +103,22 @@ public struct DICOMRenderingOptions: Equatable, Sendable {
     /// input through. Without ``DICOMGrayscalePipeline/Stages/polarity``,
     /// MONOCHROME1 is shown as MONOCHROME2, whatever ``honorsMonochrome1``.
     public var stages: DICOMGrayscalePipeline.Stages
+    /// The stages of the color pipeline applied.
+    public var colorStages: DICOMColorPipeline.Stages
+    /// A channel of a color image shown alone as gray, 0 to 2: R, G or B,
+    /// or Y, Cb or Cr when the conversion is skipped.
+    public var channel: Int?
 
     public init(voi: DICOMVOISelection = .automatic, honorsMonochrome1: Bool = true, inverts: Bool = false,
-                palette: DICOMColorPalette? = nil, stages: DICOMGrayscalePipeline.Stages = .all) {
+                palette: DICOMColorPalette? = nil, stages: DICOMGrayscalePipeline.Stages = .all,
+                colorStages: DICOMColorPipeline.Stages = .all, channel: Int? = nil) {
         self.voi = voi
         self.honorsMonochrome1 = honorsMonochrome1
         self.inverts = inverts
         self.palette = palette
         self.stages = stages
+        self.colorStages = colorStages
+        self.channel = channel
     }
 }
 
@@ -273,10 +281,13 @@ public struct DICOMImageRenderer {
         switch frameDescription.photometricInterpretation {
         case .monochrome1, .monochrome2:
             return try renderGrayscale(frame: frame, source: source, options: options)
-        case .rgb, .ybrFull, .ybrFull422:
-            return try renderColor(source: source)
-        case .paletteColor:
-            return try renderPalette(source: source)
+        case .rgb, .ybrFull, .ybrFull422, .paletteColor:
+            let pipeline = try colorPipeline(source: source)
+            let samples = try source.pixels.storedValues(frame: source.index)
+            let gray = pipeline.displaysGray(stages: options.colorStages, channel: options.channel)
+            try description.limits.checkBuffer(count: description.pixelsPerFrame, bytesPerElement: gray ? 1 : 3)
+            return pipeline.display(samples, width: description.columns, height: description.rows,
+                                    stages: options.colorStages, channel: options.channel)
         default:
             throw DICOMPixelDataError.unsupportedPhotometricInterpretation(
                 frameDescription.photometricInterpretation.rawValue)
@@ -417,71 +428,55 @@ public struct DICOMImageRenderer {
         return options.palette?.apply(to: gray) ?? gray
     }
 
-    private func renderColor(source: (pixels: DICOMNativePixelData, index: Int)) throws -> DICOMRenderedImage {
+    /// The color pipeline of a frame.
+    ///
+    /// - Parameter frame: The frame, decoded first when encapsulated: a
+    ///   decoder may return it in another Photometric Interpretation.
+    public func colorPipeline(frame: Int = 0) throws -> DICOMColorPipeline {
+        try colorPipeline(source: source(of: frame))
+    }
+
+    private func colorPipeline(source: (pixels: DICOMNativePixelData, index: Int)) throws -> DICOMColorPipeline {
         let description = source.pixels.description
         guard description.sampleFormat == .integer else {
             throw DICOMPixelDataError.unsupportedPhotometricInterpretation("floating point color")
         }
-        let samples = try source.pixels.storedValues(frame: source.index)
-        let maximum = Double(description.storedValueRange.upperBound)
-        let toByte = { (value: Double) -> UInt8 in
-            UInt8(clamping: Int((min(max(value, 0), maximum) / maximum * 255).rounded()))
-        }
-        try description.limits.checkBuffer(count: description.pixelsPerFrame, bytesPerElement: 3)
-        var pixels = [UInt8](repeating: 0, count: description.pixelsPerFrame * 3)
-
-        if description.photometricInterpretation == .rgb {
-            for index in samples.indices {
-                pixels[index] = toByte(Double(samples[index]))
+        let conversion: DICOMColorPipeline.Conversion
+        switch description.photometricInterpretation {
+        case .rgb: conversion = .none
+        case .ybrFull, .ybrFull422: conversion = .ybrFull
+        case .paletteColor:
+            let palettes = try ["Red", "Green", "Blue"].map { color -> DICOMLookupTable in
+                let name = "\(color)PaletteColorLookupTableDescriptor"
+                guard let descriptor = scope.element(name) else { throw DICOMPixelDataError.missingAttribute(name) }
+                return try DICOMLookupTable(
+                    descriptor: descriptor,
+                    data: scope.element("\(color)PaletteColorLookupTableData"),
+                    segmentedData: scope.element("Segmented\(color)PaletteColorLookupTableData"),
+                    signedFirstValue: description.isSigned,
+                    allowedBits: 8...16,
+                    name: name)
             }
-        } else {
-            // YBR_FULL: black is Y = 0 and no color is half full scale
-            // (PS3.3 C.7.6.3.1.2); inverse of the CCIR 601-2 equations.
-            let half = Double(Int64(1) << (description.bitsStored - 1))
-            for pixel in 0..<description.pixelsPerFrame {
-                let y = Double(samples[pixel * 3])
-                let cb = Double(samples[pixel * 3 + 1]) - half
-                let cr = Double(samples[pixel * 3 + 2]) - half
-                pixels[pixel * 3] = toByte(y + 1.402 * cr)
-                pixels[pixel * 3 + 1] = toByte(y - 0.344136 * cb - 0.714136 * cr)
-                pixels[pixel * 3 + 2] = toByte(y + 1.772 * cb)
+            guard palettes[0].entries.count == palettes[1].entries.count,
+                  palettes[0].entries.count == palettes[2].entries.count,
+                  palettes[0].firstValueMapped == palettes[1].firstValueMapped,
+                  palettes[0].firstValueMapped == palettes[2].firstValueMapped else {
+                throw DICOMPixelDataError.invalidLookupTable(
+                    "PaletteColorLookupTableDescriptor", "Red, Green, and Blue descriptors differ")
             }
+            conversion = .palette(red: palettes[0], green: palettes[1], blue: palettes[2],
+                                  segmented: scope.element("SegmentedRedPaletteColorLookupTableData") != nil)
+        default:
+            throw DICOMPixelDataError.unsupportedPhotometricInterpretation(description.photometricInterpretation.rawValue)
         }
-        return DICOMRenderedImage(width: description.columns, height: description.rows, format: .rgb8, pixels: pixels)
-    }
-
-    private func renderPalette(source: (pixels: DICOMNativePixelData, index: Int)) throws -> DICOMRenderedImage {
-        let palettes = try ["Red", "Green", "Blue"].map { color -> DICOMLookupTable in
-            let name = "\(color)PaletteColorLookupTableDescriptor"
-            guard let descriptor = scope.element(name) else { throw DICOMPixelDataError.missingAttribute(name) }
-            return try DICOMLookupTable(
-                descriptor: descriptor,
-                data: scope.element("\(color)PaletteColorLookupTableData"),
-                segmentedData: scope.element("Segmented\(color)PaletteColorLookupTableData"),
-                signedFirstValue: description.isSigned,
-                allowedBits: 8...16,
-                name: name)
-        }
-        guard palettes[0].entries.count == palettes[1].entries.count,
-              palettes[0].entries.count == palettes[2].entries.count,
-              palettes[0].firstValueMapped == palettes[1].firstValueMapped,
-              palettes[0].firstValueMapped == palettes[2].firstValueMapped else {
-            throw DICOMPixelDataError.invalidLookupTable(
-                "PaletteColorLookupTableDescriptor", "Red, Green, and Blue descriptors differ")
-        }
-        let samples = try source.pixels.storedValues(frame: source.index)
-        try description.limits.checkBuffer(count: samples.count, bytesPerElement: 3)
-        var pixels = [UInt8](repeating: 0, count: samples.count * 3)
-        for (index, sample) in samples.enumerated() {
-            for channel in 0..<3 {
-                let palette = palettes[channel]
-                let entry = palette.entry(for: Int(sample))
-                // 16-bit entries span 0...65535; keep the most significant byte.
-                pixels[index * 3 + channel] = palette.bitsPerEntry > 8
-                    ? UInt8(entry >> UInt16(palette.bitsPerEntry - 8))
-                    : UInt8(entry)
-            }
-        }
-        return DICOMRenderedImage(width: description.columns, height: description.rows, format: .rgb8, pixels: pixels)
+        let opticalPath = scope.items("OpticalPathSequence").first.map(DICOMAttributeScope.init(item:))
+        let profile = scope.element("ICCProfile") ?? opticalPath?.element("ICCProfile")
+        let colorSpace = (scope.strings("ColorSpace").first ?? opticalPath?.strings("ColorSpace").first)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        return DICOMColorPipeline(
+            photometricInterpretation: description.photometricInterpretation,
+            planarConfiguration: description.planarConfiguration, bitsStored: description.bitsStored,
+            pixelsPerFrame: description.pixelsPerFrame, conversion: conversion,
+            iccProfile: profile?.data.flatMap { $0.isEmpty ? nil : $0 }, colorSpace: colorSpace)
     }
 }
