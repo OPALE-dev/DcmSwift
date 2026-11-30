@@ -40,6 +40,44 @@ public struct DICOMDeidentificationOptions: OptionSet, Hashable, Sendable {
     ]
 }
 
+/// An action chosen for one attribute, in place of the profile's: a
+/// profile of an application extends the Basic Profile attribute by
+/// attribute (PS3.15 E.1.1, E.3).
+public enum DICOMDeidentificationOverride: Sendable, Hashable {
+    case keep
+    /// Emptied: a zero-length Value, a Sequence without Items.
+    case empty
+    case remove
+    /// A value; `{hash}` in it stands for a pseudonym of the original
+    /// value, 16 hexadecimal digits of HMAC-SHA-256 under the key, and
+    /// `{hash:N}` for N digits, from 4 to 64.
+    case replace(String)
+    /// Dates (DA) and date times (DT) moved by the date shift; other values kept.
+    case shiftDate
+    /// UIDs (UI) replaced as Retain UIDs does not; other values given a dummy.
+    case replaceUID
+
+    /// The key of a private attribute in ``DICOMDeidentifier/overrides``:
+    /// its group, its Private Creator and its element in the block, such
+    /// as "0029", "SIEMENS CSA HEADER", "10". The creator is compared as
+    /// Table E.3.10-1 is: trimmed, in uppercase.
+    public static func privateKey(group: String, creator: String, element: String) -> String {
+        "\(group.uppercased())|\(DICOMDeidentificationProfile.normalized(creator))|\(element.uppercased())"
+    }
+}
+
+/// Where the action of an attribute comes from.
+public enum DICOMDeidentificationOrigin: Sendable, Equatable {
+    /// The Basic Profile's action (PS3.15 Table E.1-1).
+    case basicProfile
+    /// The column of an option, by its key, such as "retainUIDs" (PS3.15 E.3).
+    case option(String)
+    /// An override of the application.
+    case override
+    /// Not in Table E.1-1: kept.
+    case notListed
+}
+
 /// An action of PS3.15 Table E.1-1.
 public enum DICOMDeidentificationAction: String, Sendable {
     /// Replace with a non-zero length dummy value.
@@ -207,6 +245,10 @@ public struct DICOMDeidentifier: Sendable {
     /// or changed, wholly, goes encrypted for them into the Encrypted
     /// Attributes Sequence (PS3.15 E.1.1, PS3.3 C.12.1.1.4).
     public var encryptionRecipients: [DICOMEncryptionRecipient] = []
+    /// Actions chosen attribute by attribute, over the profile and its
+    /// options: by tag as 8 uppercase hexadecimal digits, such as
+    /// "00100010", or by ``DICOMDeidentificationOverride/privateKey(group:creator:element:)``.
+    public var overrides: [String: DICOMDeidentificationOverride] = [:]
     public let profile: DICOMDeidentificationProfile
     public let specification: DICOMIODSpecification
 
@@ -235,6 +277,27 @@ public struct DICOMDeidentifier: Sendable {
         let trimmed = uid.trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
         let code = HMAC<SHA256>.authenticationCode(for: Data(trimmed.utf8), using: SymmetricKey(data: key))
         return "2.25." + Self.decimal(Array(code.prefix(16)))
+    }
+
+    /// The action an attribute will get, without a data set, and where it
+    /// comes from: an override, an option, the Basic Profile. A compound
+    /// action, such as X/Z/D, is resolved by the attribute's Type in the
+    /// IOD of each instance.
+    ///
+    /// - Parameter tag: The tag as 8 hexadecimal digits, such as "00100010".
+    public func plannedAction(forTag tag: String) -> (action: DICOMDeidentificationAction, override: DICOMDeidentificationOverride?,
+                                                     origin: DICOMDeidentificationOrigin) {
+        let tag = tag.uppercased()
+        let rule = profile.rule(for: tag)
+        if let override = overrides[tag] {
+            return (rule?.basic ?? .keep, override, .override)
+        }
+        guard let rule else { return (.keep, nil, .notListed) }
+        let selected = DICOMDeidentificationOptions.all.filter { options.contains($0.option) }
+            .compactMap { entry in rule.options[entry.key].map { (key: entry.key, action: $0) } }
+        if let keep = selected.first(where: { $0.action == .keep }) { return (.keep, nil, .option(keep.key)) }
+        if let clean = selected.first(where: { $0.action == .clean }) { return (.clean, nil, .option(clean.key)) }
+        return (rule.basic, nil, .basicProfile)
     }
 
     /// De-identifies a data set in place, its File Meta Information
@@ -283,6 +346,8 @@ public struct DICOMDeidentifier: Sendable {
     private func process(_ level: inout Level, path: [String], report: inout DICOMDeidentificationReport) {
         var kept: [DataElement] = []
         let creators = privateCreators(level.elements)
+        // Private Creators, kept with a block one of whose attributes is kept.
+        var creatorElements: [String: (element: DataElement, path: [String])] = [:]
         for element in level.elements {
             let tag = element.tagCode().uppercased()
             let group = String(tag.prefix(4))
@@ -298,6 +363,14 @@ public struct DICOMDeidentifier: Sendable {
             // for DICOMDIR only (PS3.15 E.1.1).
             if tag.hasSuffix("0000") || group == "0004" {
                 report.changes.append(.init(path: location, action: .remove))
+                continue
+            }
+            if let groupNumber = Int(group, radix: 16), groupNumber % 2 == 1,
+               let number = Int(tag.suffix(4), radix: 16), (0x0010...0x00FF).contains(number) {
+                creatorElements[group + String(tag.suffix(2))] = (element, location)
+            }
+            if let override = override(for: tag, creators: creators) {
+                if applyOverride(override, to: element, path: location, report: &report) { kept.append(element) }
                 continue
             }
             if let groupNumber = Int(group, radix: 16), groupNumber % 2 == 1 {
@@ -328,12 +401,94 @@ public struct DICOMDeidentifier: Sendable {
                   let number = Int(tag.suffix(4), radix: 16), number > 0x00FF else { return nil }
             return String(tag.prefix(4)) + String(tag.dropFirst(4).prefix(2))
         })
-        level.elements = kept.filter { element in
+        // A block an override keeps keeps its Private Creator, even when the profile removed it.
+        var keptSet = Set(kept.map(ObjectIdentifier.init))
+        for (block, creator) in creatorElements where keptBlocks.contains(block) && !keptSet.contains(ObjectIdentifier(creator.element)) {
+            keptSet.insert(ObjectIdentifier(creator.element))
+            if let index = report.changes.lastIndex(where: { $0.path == creator.path }) {
+                report.changes[index] = .init(path: creator.path, action: .keep)
+            }
+        }
+        level.elements = level.elements.filter { element in
+            guard keptSet.contains(ObjectIdentifier(element)) else { return false }
             let tag = element.tagCode().uppercased()
             guard let group = Int(tag.prefix(4), radix: 16), group % 2 == 1,
                   let number = Int(tag.suffix(4), radix: 16), (0x0010...0x00FF).contains(number) else { return true }
-            return keptBlocks.contains(String(tag.prefix(4)) + String(tag.suffix(2)))
+            if keptBlocks.contains(String(tag.prefix(4)) + String(tag.suffix(2))) { return true }
+            if let index = report.changes.lastIndex(where: { $0.path == path + [tag] }), report.changes[index].action == .keep {
+                report.changes[index] = .init(path: path + [tag], action: .remove)
+            }
+            return false
         }
+    }
+
+    // MARK: Overrides
+
+    /// The override of an attribute: by its tag, or for a private attribute by its group, creator and element.
+    private func override(for tag: String, creators: [String: String]) -> DICOMDeidentificationOverride? {
+        guard !overrides.isEmpty else { return nil }
+        if let override = overrides[tag] { return override }
+        guard let group = Int(tag.prefix(4), radix: 16), group % 2 == 1,
+              let number = Int(tag.suffix(4), radix: 16), number > 0x00FF,
+              let creator = creators[String(tag.prefix(4)) + String(tag.dropFirst(4).prefix(2))] else { return nil }
+        return overrides[DICOMDeidentificationOverride.privateKey(group: String(tag.prefix(4)), creator: creator,
+                                                                  element: String(tag.suffix(2)))]
+    }
+
+    /// Applies an override; returns false when the element is removed.
+    private func applyOverride(_ override: DICOMDeidentificationOverride, to element: DataElement, path: [String],
+                               report: inout DICOMDeidentificationReport) -> Bool {
+        switch override {
+        case .keep:
+            report.changes.append(.init(path: path, action: .keep))
+        case .remove:
+            report.changes.append(.init(path: path, action: .remove))
+            return false
+        case .empty:
+            makeEmpty(element)
+            report.changes.append(.init(path: path, action: .zero))
+        case .replace(let template):
+            if element is DataSequence {
+                makeEmpty(element)
+            } else {
+                let original = (element.textValues ?? []).joined(separator: "\\")
+                _ = element.setTextValues([pseudonymize(template, original: original)])
+                element.recalculateLengthsOfParents()
+            }
+            report.changes.append(.init(path: path, action: .dummy))
+        case .shiftDate:
+            if [.DA, .DT].contains(element.vr) {
+                shiftDates(element)
+                report.changes.append(.init(path: path, action: .clean))
+            } else {
+                report.changes.append(.init(path: path, action: .keep))
+            }
+        case .replaceUID:
+            if element.vr == .UI {
+                _ = element.setTextValues((element.textValues ?? []).map(replacementUID))
+            } else if element is DataSequence {
+                makeEmpty(element)
+            } else {
+                setDummy(element)
+            }
+            report.changes.append(.init(path: path, action: .replaceUID))
+        }
+        return true
+    }
+
+    /// A value with its `{hash}` and `{hash:N}` replaced by a pseudonym of the original value.
+    func pseudonymize(_ template: String, original: String) -> String {
+        guard template.contains("{hash") else { return template }
+        let trimmed = original.trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+        let digest = HMAC<SHA256>.authenticationCode(for: Data(("value:" + trimmed).utf8), using: SymmetricKey(data: key))
+        let hex = digest.map { String(format: "%02X", $0) }.joined()
+        var result = template
+        while let range = result.range(of: #"\{hash(:[0-9]+)?\}"#, options: .regularExpression) {
+            let token = result[range]
+            let count = token.count > 6 ? Int(token.dropFirst(6).dropLast()) ?? 16 : 16
+            result.replaceSubrange(range, with: hex.prefix(min(64, max(4, count))))
+        }
+        return result
     }
 
     /// Applies an action; returns false when the element is removed.

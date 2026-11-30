@@ -143,6 +143,57 @@ final class DcmSwiftDeidentificationTests: XCTestCase {
         XCTAssertThrowsError(try DICOMDeidentifier(options: [.retainLongitudinalFullDates, .retainLongitudinalModifiedDates]))
     }
 
+    func testOverridesComeBeforeTheProfileAndItsOptions() throws {
+        let dataSet = try identifiedImage()
+        var deidentifier = try DICOMDeidentifier(options: [.retainUIDs], key: key, dateShift: -10)
+        deidentifier.overrides = [
+            "00100010": .replace("SUBJECT-{hash:8}"),   // Patient's Name: Z in the profile
+            "00080080": .keep,                         // Institution Name: X/Z/D
+            "00080050": .remove,                       // Accession Number: Z
+            "00100030": .shiftDate,                    // Patient's Birth Date: Z
+            "0020000D": .replaceUID,                   // Study Instance UID: K under Retain UIDs
+            "00081010": .empty,                        // Station Name: X/Z/D
+            DICOMDeidentificationOverride.privateKey(group: "7053", creator: "PHILIPS PET PRIVATE GROUP ", element: "77"): .keep,
+        ]
+        let report = deidentifier.deidentify(dataSet)
+        let name = try XCTUnwrap(value(dataSet, "PatientName"))
+        XCTAssertTrue(name.hasPrefix("SUBJECT-") && name.count == 16, name)
+        XCTAssertEqual(value(dataSet, "InstitutionName"), "MAIN HOSPITAL")
+        XCTAssertNil(dataSet.element(forTagName: "AccessionNumber"))
+        XCTAssertEqual(value(dataSet, "PatientBirthDate"), "19691222")
+        XCTAssertEqual(value(dataSet, "StudyInstanceUID"), deidentifier.replacementUID(for: "1.2.826.0.1.3680043.10.1.2"))
+        XCTAssertEqual(value(dataSet, "StationName"), "")
+        // The private attribute kept by its override keeps its Private Creator; the safe one,
+        // without Retain Safe Private, goes.
+        let privateTags = dataSet.allElements.filter { $0.group == "7053" }.map { $0.tagCode().uppercased() }
+        XCTAssertEqual(privateTags, ["70530010", "70531077"])
+        XCTAssertEqual(report.changes.first { $0.path == ["70530010"] }?.action, .keep)
+        XCTAssertEqual(report.changes.first { $0.path == ["70531009"] }?.action, .remove)
+
+        // The same original value gives the same pseudonym under the same key.
+        let again = try identifiedImage()
+        try deidentifier.deidentify(again)
+        XCTAssertEqual(value(again, "PatientName"), name)
+        XCTAssertEqual(deidentifier.pseudonymize("{hash}", original: "x").count, 16)
+        XCTAssertEqual(deidentifier.pseudonymize("{hash:200}", original: "x").count, 64)
+        XCTAssertEqual(deidentifier.pseudonymize("fixed", original: "x"), "fixed")
+    }
+
+    func testPlannedActionsSayWhereTheyComeFrom() throws {
+        var deidentifier = try DICOMDeidentifier(options: [.retainUIDs, .retainLongitudinalModifiedDates], key: key)
+        deidentifier.overrides = ["00100010": .replace("SUBJECT")]
+        XCTAssertEqual(deidentifier.plannedAction(forTag: "00100010").origin, .override)
+        XCTAssertEqual(deidentifier.plannedAction(forTag: "00100010").override, .replace("SUBJECT"))
+        let uid = deidentifier.plannedAction(forTag: "0020000D")
+        XCTAssertEqual(uid.action, .keep)
+        XCTAssertEqual(uid.origin, .option("retainUIDs"))
+        let date = deidentifier.plannedAction(forTag: "00080020")
+        XCTAssertEqual(date.action, .clean)
+        XCTAssertEqual(date.origin, .option("retainLongitudinalModifiedDates"))
+        XCTAssertEqual(deidentifier.plannedAction(forTag: "00100020").origin, .basicProfile)
+        XCTAssertEqual(deidentifier.plannedAction(forTag: "00280010").origin, .notListed)
+    }
+
     func testCleanActionsUseTheCleaner() throws {
         // Clean Descriptors: Patient Comments is X in the Basic Profile, C
         // with the option; without a cleaner, the Basic Profile applies.
