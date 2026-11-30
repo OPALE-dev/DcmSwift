@@ -43,7 +43,5 @@ enum DICOMNewInstance {
     }
 
     /// A UID derived from a UUID (PS3.5 B.2).
-    static func newUID() -> String {
-        "2.25." + DICOMDeidentifier.decimal(withUnsafeBytes(of: UUID().uuid) { Array($0) })
-    }
+    static func newUID() -> String { UID.derived() }
 }
