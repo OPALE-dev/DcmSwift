@@ -22,9 +22,33 @@ struct DcmWaveform: ParsableCommand {
     @Flag(help: "Export every multiplex group as JSON, with the stored samples and the values")
     var json = false
 
+    @Flag(help: "Export the Waveform Annotation Sequence as JSON: channels and sample positions from 0")
+    var annotations = false
+
     mutating func run() throws {
         guard let file = DicomFile(forPath: path), let dataSet = file.dataset else {
             throw ValidationError("cannot read \(path) as DICOM")
+        }
+        if annotations {
+            let object = DICOMWaveformAnnotation.annotations(in: dataSet).map { annotation -> [String: Any] in
+                func code(_ code: DICOMCode?) -> Any { code.map { [$0.value, $0.scheme, $0.meaning] } ?? NSNull() }
+                let location: [String: Any]
+                switch annotation.location {
+                case .whole: location = ["whole": true]
+                case .samples(let samples): location = ["samples": samples]
+                case .seconds(let seconds): location = ["seconds": seconds]
+                case .dateTimes(let dateTimes): location = ["dateTimes": dateTimes]
+                }
+                return [
+                    "text": annotation.text ?? NSNull(), "name": code(annotation.name), "concept": code(annotation.concept),
+                    "values": annotation.values, "units": code(annotation.units),
+                    "channels": annotation.channels.map { [$0.group, $0.channel ?? -1] },
+                    "rangeType": annotation.rangeTypeText ?? NSNull(), "location": location,
+                    "groupNumber": annotation.groupNumber ?? NSNull(),
+                ]
+            }
+            FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: object))
+            return
         }
         let groups = try DICOMWaveform.groups(in: dataSet)
         if json {

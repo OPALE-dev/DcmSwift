@@ -193,6 +193,18 @@ for group in try DICOMWaveform.groups(in: dataSet) {
 }
 ```
 
+``DICOMWaveformAnnotation`` reads the Waveform Annotation Sequence (PS3.3
+C.10.10): texts, coded concepts and measurements, the channels they apply to,
+and where they lie in time, sample positions counted from 0:
+
+```swift
+for annotation in DICOMWaveformAnnotation.annotations(in: dataSet) {
+    let what = annotation.name?.meaning ?? annotation.text     // "QRS duration"
+    let value = annotation.values.first                          // 92, in annotation.units
+    let at = annotation.times(samplingFrequency: 500, duration: 10)  // seconds, pairs for segments
+}
+```
+
 ## Radiotherapy
 
 ``DICOMRTStructureSet``, ``DICOMRTDose``, and ``DICOMRTPlan`` read RT objects:

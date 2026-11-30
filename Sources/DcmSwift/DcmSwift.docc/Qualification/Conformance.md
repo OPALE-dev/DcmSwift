@@ -383,8 +383,8 @@ DcmSwift's, and pydicom decodes the pixels of the source.
 
 | Content | Support |
 | --- | --- |
-| Reading | <ul><li>Every multiplex group: label, sampling frequency, originality, time offset</li><li>Channels: label, source, sensitivity and units, correction factor, baseline, skews, bits stored</li><li>Every Waveform Sample Interpretation: SB, UB, SS, US, SL, UL, SV, UV, and MB and AB decoded with ITU-T G.711; Little and Big Endian</li><li>Values: sample × sensitivity × correction + baseline (C.10.9.1.4)</li></ul> |
-| Not done | Making waveform instances; Waveform Annotation and Waveform Presentation Group modules beyond reading them as attributes |
+| Reading | <ul><li>Every multiplex group: label, sampling frequency, originality, time offset</li><li>Channels: label, source, sensitivity and units, correction factor, baseline, skews, bits stored</li><li>Every Waveform Sample Interpretation: SB, UB, SS, US, SL, UL, SV, UV, and MB and AB decoded with ITU-T G.711; Little and Big Endian</li><li>Values: sample × sensitivity × correction + baseline (C.10.9.1.4)</li><li>Waveform Annotation (C.10.10): text, concept name and modifier, coded value, numeric values and units, Referenced Waveform Channels (channel 0 for the whole group), Temporal Range Type with sample positions, time offsets in seconds, or date-times (C.39.8), annotation group</li></ul> |
+| Not done | Making waveform instances; placing Referenced DateTime annotations in time; the Waveform Presentation Group module beyond reading it as attributes |
 
 Samples and values equal pydicom's multiplex_array on its 12-lead ECG and on
 files of every interpretation, Big Endian included, where pydicom 3.0 reads

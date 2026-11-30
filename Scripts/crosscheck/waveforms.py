@@ -10,7 +10,10 @@ pydicom's multiplex_array, as_raw True and False. pydicom keeps mu-law and
 A-law samples encoded: they are decoded here with ITU-T G.711. pydicom 3.0
 reads Waveform Data as Little Endian whatever the Transfer Syntax: for Big
 Endian files, as DCMTK's dcmdump shows the words, its samples are swapped
-here. Exits 1 on any difference.
+here. The Waveform Annotation Sequence of DcmWaveform --annotations (C.10.10)
+must equal pydicom's reading of it, on a file made here with a measurement, a
+coded segment and a text at time offsets, and on the files given. Exits 1 on
+any difference.
 """
 import json
 import os
@@ -120,6 +123,96 @@ def compare(executable, path, failures):
     return len(dataset.WaveformSequence)
 
 
+def annotated(folder):
+    """A General ECG instance with the three kinds of annotations of C.10.10."""
+    path = synthetic(folder, "SS")
+    ds = pydicom.dcmread(path)
+
+    def code(value, scheme, meaning):
+        item = Dataset()
+        item.CodeValue, item.CodingSchemeDesignator, item.CodeMeaning = value, scheme, meaning
+        return Sequence([item])
+
+    rate = Dataset()
+    rate.ConceptNameCodeSequence = code("8867-4", "LN", "Heart rate")
+    rate.NumericValue = "72"
+    rate.MeasurementUnitsCodeSequence = code("/min", "UCUM", "/min")
+    rate.ReferencedWaveformChannels = [1, 0]
+    rate.AnnotationGroupNumber = 1
+    qrs = Dataset()
+    qrs.ConceptNameCodeSequence = code("5.4.5-33-1-3", "MDC", "QRS")
+    qrs.ReferencedWaveformChannels = [1, 1, 1, 2]
+    qrs.TemporalRangeType = "MULTISEGMENT"
+    qrs.ReferencedSamplePositions = [101, 147, 401, 447]
+    note = Dataset()
+    note.UnformattedTextValue = "Artefact"
+    note.ReferencedWaveformChannels = [1, 2]
+    note.TemporalRangeType = "POINT"
+    note.ReferencedTimeOffsets = ["0.75"]
+    ds.WaveformAnnotationSequence = Sequence([rate, qrs, note])
+    path = os.path.join(folder, "annotated.dcm")
+    ds.save_as(path, enforce_file_format=True)
+    return path
+
+
+def expected_annotations(dataset):
+    """The annotations as DcmWaveform gives them, from pydicom."""
+    def code(item, keyword):
+        sequence = item.get(keyword)
+        if not sequence:
+            return None
+        return [sequence[0].get("CodeValue", ""), sequence[0].get("CodingSchemeDesignator", ""),
+                sequence[0].get("CodeMeaning", "")]
+
+    def numbers(item, keyword):
+        value = item.get(keyword)
+        if value is None:
+            return []
+        return [float(v) for v in (value if isinstance(value, (list, pydicom.multival.MultiValue)) else [value])]
+
+    annotations = []
+    for item in dataset.get("WaveformAnnotationSequence", []):
+        channels = [int(v) for v in numbers(item, "ReferencedWaveformChannels")]
+        pairs = [[channels[i] - 1, channels[i + 1] - 1] for i in range(0, len(channels) - 1, 2) if channels[i] > 0]
+        if "ReferencedSamplePositions" in item:
+            location = {"samples": [int(v) - 1 for v in numbers(item, "ReferencedSamplePositions")]}
+        elif "ReferencedTimeOffsets" in item:
+            location = {"seconds": numbers(item, "ReferencedTimeOffsets")}
+        elif "ReferencedDateTime" in item:
+            value = item.ReferencedDateTime
+            location = {"dateTimes": [str(v) for v in (value if isinstance(value, pydicom.multival.MultiValue) else [value])]}
+        else:
+            location = {"whole": True}
+        text = item.get("UnformattedTextValue")
+        annotations.append({
+            "text": text.strip() if text is not None else None, "name": code(item, "ConceptNameCodeSequence"),
+            "concept": code(item, "ConceptCodeSequence"), "values": numbers(item, "NumericValue"),
+            "units": code(item, "MeasurementUnitsCodeSequence"), "channels": pairs,
+            "rangeType": item.get("TemporalRangeType"), "location": location,
+            "groupNumber": item.get("AnnotationGroupNumber"),
+        })
+    return annotations
+
+
+def compare_annotations(executable, path, failures):
+    dataset = pydicom.dcmread(path)
+    if "WaveformAnnotationSequence" not in dataset:
+        return 0
+    result = subprocess.run([executable, path, "--annotations"], capture_output=True, timeout=120)
+    if result.returncode != 0:
+        failures.append(f"{os.path.basename(path)}: DcmWaveform --annotations failed: {result.stderr[-200:]!r}")
+        return 0
+    ours, theirs = json.loads(result.stdout), expected_annotations(dataset)
+    if len(ours) != len(theirs):
+        failures.append(f"{os.path.basename(path)}: {len(ours)} annotations, pydicom {len(theirs)}")
+        return 0
+    for index, (mine, expected) in enumerate(zip(ours, theirs)):
+        for key, value in expected.items():
+            if mine.get(key) != value:
+                failures.append(f"{os.path.basename(path)} annotation {index + 1} {key}: {mine.get(key)!r} != {value!r}")
+    return len(ours)
+
+
 def main(build, paths):
     executable = os.path.join(build, "DcmWaveform")
     failures, groups = [], 0
@@ -127,6 +220,7 @@ def main(build, paths):
         files = [synthetic(folder, interpretation) for interpretation in DTYPES]
         files.append(synthetic(folder, "SS", big_endian=True))
         files.append(synthetic(folder, "SL", big_endian=True))
+        files.append(annotated(folder))
         for path in paths:
             for root, _, names in os.walk(path) if os.path.isdir(path) else [("", [], [path])]:
                 for name in names:
@@ -136,11 +230,13 @@ def main(build, paths):
                             files.append(candidate)
                     except Exception:
                         pass
+        annotations = 0
         for path in files:
             groups += compare(executable, path, failures)
+            annotations += compare_annotations(executable, path, failures)
     for failure in failures:
         print("FAIL", failure)
-    print(f"{len(files)} files, {groups} multiplex groups, {len(failures)} failures")
+    print(f"{len(files)} files, {groups} multiplex groups, {annotations} annotations, {len(failures)} failures")
     return 1 if failures else 0
 
 

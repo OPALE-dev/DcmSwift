@@ -203,7 +203,9 @@ python3 Scripts/crosscheck/dicomized_images.py .build/debug
 
 `Scripts/crosscheck/waveforms.py` compares DcmWaveform with pydicom's
 `multiplex_array` on the files given and on files of every sample
-interpretation it makes:
+interpretation it makes, and the annotations of `DcmWaveform --annotations` with
+pydicom's reading of the Waveform Annotation Sequence, on a file it makes with
+a measurement, coded segments and a text at a time offset:
 
 ```sh
 python3 Scripts/crosscheck/waveforms.py .build/debug /path/to/files
