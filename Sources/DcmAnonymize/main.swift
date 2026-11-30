@@ -51,6 +51,15 @@ struct DcmAnonymize: ParsableCommand {
     @Flag(help: "Retain Longitudinal Temporal Information with Modified Dates Option: shift dates")
     var retainModifiedDates = false
 
+    @Flag(help: "Clean Descriptors Option: remove the patient's identifying values from descriptions and comments")
+    var cleanDescriptors = false
+
+    @Flag(help: "Clean Structured Content Option: remove them from the text of SR content, acquisition context and specimen preparation")
+    var cleanStructuredContent = false
+
+    @Flag(help: "Clean Graphics Option: remove them from graphic annotations; overlay and curve bitmaps are removed")
+    var cleanGraphics = false
+
     @Option(name: .customLong("encrypt-for"), help: "PEM certificate of a recipient of the original values, kept encrypted in the Encrypted Attributes Sequence; repeatable")
     var recipients: [String] = []
 
@@ -69,8 +78,12 @@ struct DcmAnonymize: ParsableCommand {
         if retainPatientCharacteristics { options.insert(.retainPatientCharacteristics) }
         if retainFullDates { options.insert(.retainLongitudinalFullDates) }
         if retainModifiedDates { options.insert(.retainLongitudinalModifiedDates) }
+        if cleanDescriptors { options.insert(.cleanDescriptors) }
+        if cleanStructuredContent { options.insert(.cleanStructuredContent) }
+        if cleanGraphics { options.insert(.cleanGraphics) }
         let secret = try key.map { try Data(contentsOf: URL(fileURLWithPath: $0)) }
         var deidentifier = try DICOMDeidentifier(options: options, key: secret, dateShift: dateShift)
+        deidentifier.cleansIdentifyingText = true
         deidentifier.encryptionRecipients = try recipients.map {
             try DICOMEncryptionRecipient(certificatePEM: String(contentsOfFile: $0, encoding: .utf8),
                                          keyTransport: oaep ? .oaep : .pkcs1v1_5)

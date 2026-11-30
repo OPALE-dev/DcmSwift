@@ -37,7 +37,7 @@ final class DcmSwiftEncapsulatedDocumentCheckTests: XCTestCase {
         _ = dataSet.set(value: "text/xml", forTagName: "MIMETypeOfEncapsulatedDocument")
         XCTAssertEqual(try messages(dataSet), ["warning (0042,0012): MIME Type of Encapsulated Document is text/xml, the IOD requires text/XML [PS3.3 A.45.2.4]"])
         _ = dataSet.set(value: "application/pdf", forTagName: "MIMETypeOfEncapsulatedDocument")
-        XCTAssertEqual(try DICOMEncapsulatedDocument.checks(of: dataSet)?.first?.severity, .error)
+        XCTAssertEqual(DICOMEncapsulatedDocument.checks(of: dataSet)?.first?.severity, .error)
         _ = dataSet.remove(elementForTagName: "MIMETypeOfEncapsulatedDocument")
         XCTAssertTrue(try messages(dataSet).first?.hasPrefix("error (0042,0012): MIME Type of Encapsulated Document is missing") == true)
     }
@@ -65,7 +65,7 @@ final class DcmSwiftEncapsulatedDocumentCheckTests: XCTestCase {
 
         // No length: a trailing 00H cannot be told from the document.
         setValue(pdf + Data([0]), length: nil, in: dataSet)
-        XCTAssertEqual(try DICOMEncapsulatedDocument.checks(of: dataSet)?.map(\.severity), [.notice])
+        XCTAssertEqual(DICOMEncapsulatedDocument.checks(of: dataSet)?.map(\.severity), [.notice])
     }
 
     func testContentOfItsType() throws {

@@ -22,6 +22,15 @@ without it, a random secret is used for the run.
 | `--retain-patient-characteristics` | Retain Patient Characteristics |
 | `--retain-full-dates` | Retain Longitudinal Temporal Information with Full Dates |
 | `--retain-modified-dates` | Retain Longitudinal Temporal Information with Modified Dates; `--date-shift` sets the days, derived from the key otherwise |
+| `--clean-descriptors` | Clean Descriptors: descriptions and comments kept, the identifying values of the file removed from them |
+| `--clean-structured-content` | Clean Structured Content: the same in SR content, acquisition context and specimen preparation |
+| `--clean-graphics` | Clean Graphics: the same in graphic annotations; overlay and curve bitmaps are removed |
+
+A Clean option is recorded in the file only when it cleaned an attribute. The
+cleaning looks for the patient's names, identifiers and birth date, the
+accession number, the persons, the institution and the device named in the file,
+as whole words: a value written otherwise, such as initials or a nickname,
+remains.
 
 With `--encrypt-for`, repeatable, the original values of every attribute
 removed or changed are kept in the Encrypted Attributes Sequence, readable

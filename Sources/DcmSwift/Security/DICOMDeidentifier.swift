@@ -207,6 +207,9 @@ public struct DICOMDeidentificationReport: Sendable {
     }
 
     public internal(set) var changes: [Change] = []
+    /// The Clean options whose cleaning was applied to at least one
+    /// attribute: those alone are declared in the data set.
+    public internal(set) var cleanedOptions: DICOMDeidentificationOptions = []
 
     public func count(of action: DICOMDeidentificationAction) -> Int {
         changes.filter { $0.action == action }.count
@@ -227,10 +230,13 @@ public struct DICOMDeidentificationReport: Sendable {
 /// record the profile and options.
 ///
 /// When several options give an action to an attribute, the one that keeps
-/// more wins: K, then C. A C action needs `cleaner`, except for the dates of
+/// more wins: K, then C. A C action needs `cleaner`, or
+/// `cleansIdentifyingText` for ``DICOMTextCleaner``, except for the dates of
 /// `retainLongitudinalModifiedDates`, which are shifted; without a cleaner,
-/// the Basic Profile's action applies. Pixel Data is not inspected: the Clean
-/// Pixel Data and Clean Recognizable Visual Features Options are not claimed.
+/// or when it cannot clean an attribute, the Basic Profile's action applies.
+/// A Clean option is declared only when its cleaning was applied to an
+/// attribute. Pixel Data is not inspected: the Clean Pixel Data and Clean
+/// Recognizable Visual Features Options are not claimed.
 public struct DICOMDeidentifier: Sendable {
     public let options: DICOMDeidentificationOptions
     /// The secret from which replacement UIDs, and the default date shift,
@@ -241,6 +247,9 @@ public struct DICOMDeidentifier: Sendable {
     /// Cleans an attribute in place for a C action; returns false to leave
     /// it to the Basic Profile's action.
     public var cleaner: (@Sendable (DataElement) -> Bool)?
+    /// Without `cleaner`, cleans with a ``DICOMTextCleaner`` of the
+    /// identifying values of each data set.
+    public var cleansIdentifyingText = false
     /// Recipients of the original values: each top-level attribute removed
     /// or changed, wholly, goes encrypted for them into the Encrypted
     /// Attributes Sequence (PS3.15 E.1.1, PS3.3 C.12.1.1.4).
@@ -304,6 +313,13 @@ public struct DICOMDeidentifier: Sendable {
     /// included.
     @discardableResult
     public func deidentify(_ dataSet: DataSet) -> DICOMDeidentificationReport {
+        if cleaner == nil, cleansIdentifyingText {
+            // The identifying values are read before anything changes.
+            var cleaning = self
+            let textCleaner = DICOMTextCleaner(dataSet: dataSet, options: options)
+            cleaning.cleaner = { textCleaner.clean($0) }
+            return cleaning.deidentify(dataSet)
+        }
         var report = DICOMDeidentificationReport()
         // A copy of the original top-level attributes, to encrypt.
         let original = encryptionRecipients.isEmpty ? nil : (try? DICOMDataSetCoding.decode(
@@ -328,7 +344,7 @@ public struct DICOMDeidentifier: Sendable {
                 Logger.error("Cannot encrypt the original attributes: \(error)")
             }
         }
-        record(in: dataSet)
+        record(in: dataSet, cleaned: report.cleanedOptions)
         rewriteMetaInformation(of: dataSet)
         return report
     }
@@ -533,6 +549,12 @@ public struct DICOMDeidentifier: Sendable {
                 return true
             }
             if let cleaner, cleaner(element) {
+                for entry in DICOMDeidentificationOptions.all where options.contains(entry.option)
+                    && entry.key.hasPrefix("clean") && rule.options[entry.key] == .clean {
+                    report.cleanedOptions.insert(entry.option)
+                }
+                // The attributes of Table E.1-1 in its Items keep their own action.
+                recurse(element, tag: rule.tag, nodes: nodes, level: level, path: path, report: &report)
                 report.changes.append(.init(path: path, action: .clean))
                 return true
             }
@@ -680,11 +702,13 @@ public struct DICOMDeidentifier: Sendable {
 
     // MARK: Recording the method (PS3.15 E.1.1)
 
-    private func record(in dataSet: DataSet) {
+    private func record(in dataSet: DataSet, cleaned: DICOMDeidentificationOptions) {
         _ = dataSet.set(value: "YES", forTagName: "PatientIdentityRemoved")
         var methods = ["DcmSwift PS3.15 \(profile.edition) Basic Profile"]
         var codes = ["113100"]
         for entry in DICOMDeidentificationOptions.all where options.contains(entry.option) {
+            // A Clean option is claimed only for a cleaning done.
+            if entry.key.hasPrefix("clean") && !cleaned.contains(entry.option) { continue }
             methods.append(entry.key)
             codes.append(entry.code)
         }

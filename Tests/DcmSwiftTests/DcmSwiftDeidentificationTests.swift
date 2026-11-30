@@ -211,6 +211,119 @@ final class DcmSwiftDeidentificationTests: XCTestCase {
         XCTAssertEqual(value(cleaned, "PatientComments"), "Followed for years")
     }
 
+    private func codes(_ dataSet: DataSet) -> Set<String> {
+        Set(dataSet.sequence(forTagName: "DeidentificationMethodCodeSequence")?.items.compactMap { DICOMCode(item: $0)?.value } ?? [])
+    }
+
+    /// A text element in an Item.
+    private func add(_ name: String, _ value: String, to item: DataItem, dataSet: DataSet) throws {
+        let element = try XCTUnwrap(DataElement(withTagName: name, dataset: dataSet, parent: item))
+        element.vr = try XCTUnwrap(DicomSpec.shared.vrForTag(withCode: element.tagCode()))
+        XCTAssertTrue(element.setValue(value))
+        item.elements.append(element)
+    }
+
+    private func sequence(_ name: String, in dataSet: DataSet) throws -> (DataSequence, DataItem) {
+        let sequence = DataSequence(withTag: try XCTUnwrap(DicomSpec.shared.dataTag(forName: name)))
+        sequence.vr = .SQ
+        sequence.length = -1
+        let item = DataItem(withTag: DataTag(withGroup: "fffe", element: "e000"), parent: sequence)
+        item.length = -1
+        sequence.items.append(item)
+        dataSet.add(element: sequence)
+        return (sequence, item)
+    }
+
+    func testTextCleanerRemovesIdentifyingValuesAsWords() throws {
+        let dataSet = try identifiedImage()
+        let cleaner = DICOMTextCleaner(dataSet: dataSet)
+        XCTAssertTrue(cleaner.terms.contains("Doe") && cleaner.terms.contains("A12345") && cleaner.terms.contains("31/12/1969") == false)
+        XCTAssertEqual(cleaner.clean("Mrs DOE, Jane: 1970-01-01, 01/01/1970, A12345 at Main Hospital"),
+                       "Mrs XXXX, XXXX: XXXX, XXXX, XXXX at XXXX")
+        // Whole words only.
+        XCTAssertEqual(cleaner.clean("Doeskin janeway A123456"), "Doeskin janeway A123456")
+        // The institution is kept with its identity.
+        XCTAssertFalse(DICOMTextCleaner(dataSet: dataSet, options: [.retainInstitutionIdentity]).terms.contains("MAIN HOSPITAL"))
+    }
+
+    func testCleanDescriptorsCleansAndIsDeclared() throws {
+        let dataSet = try identifiedImage()
+        _ = dataSet.set(value: "Jane Doe followed since 01/01/1970", forTagName: "PatientComments")
+        _ = dataSet.set(value: "CT of DOE", forTagName: "StudyDescription")
+        dataSet.sortElements()
+        var deidentifier = try DICOMDeidentifier(options: [.cleanDescriptors, .cleanGraphics], key: key)
+        deidentifier.cleansIdentifyingText = true
+        let report = deidentifier.deidentify(dataSet)
+        XCTAssertEqual(value(dataSet, "PatientComments"), "XXXX XXXX followed since XXXX")
+        XCTAssertEqual(value(dataSet, "StudyDescription"), "CT of XXXX")
+        XCTAssertEqual(report.cleanedOptions, [.cleanDescriptors])
+        // Clean Graphics, chosen, cleaned nothing here: it is not claimed.
+        XCTAssertEqual(codes(dataSet), ["113100", "113105"])
+        XCTAssertEqual(dataSet.element(forTagName: "DeidentificationMethod")?.textValues?.contains("cleanGraphics"), false)
+
+        // Without a cleaner, the Basic Profile's action, and no claim.
+        let plain = try identifiedImage()
+        try DICOMDeidentifier(options: [.cleanDescriptors], key: key).deidentify(plain)
+        XCTAssertNil(plain.element(forTagName: "PatientComments"))
+        XCTAssertEqual(codes(plain), ["113100"])
+    }
+
+    func testCleanStructuredContentKeepsTheActionsOfItsAttributes() throws {
+        let dataSet = try identifiedImage()
+        let (_, item) = try sequence("ContentSequence", in: dataSet)
+        try add("ValueType", "TEXT", to: item, dataSet: dataSet)
+        try add("TextValue", "Seen with Jane Doe, A12345", to: item, dataSet: dataSet)
+        try add("PersonName", "Smith^Anna", to: item, dataSet: dataSet)
+        dataSet.sortElements()
+        var deidentifier = try DICOMDeidentifier(options: [.cleanStructuredContent], key: key)
+        deidentifier.cleansIdentifyingText = true
+        deidentifier.deidentify(dataSet)
+        let cleaned = try XCTUnwrap(dataSet.sequence(forTagName: "ContentSequence")?.items.first)
+        XCTAssertEqual(cleaned.elements.first { $0.name == "TextValue" }?.textValues, ["Seen with XXXX XXXX, XXXX"])
+        // Person Name keeps its own D action of Table E.1-1.
+        XCTAssertEqual(cleaned.elements.first { $0.name == "PersonName" }?.textValues, [DICOMDeidentifier.dummyText])
+        XCTAssertEqual(codes(dataSet), ["113100", "113104"])
+
+        // Without the option, the Content Sequence gets its D action: a
+        // text not listed in Table E.1-1 stays, which the option is for.
+        let plain = try identifiedImage()
+        let (_, plainItem) = try sequence("ContentSequence", in: plain)
+        try add("TextValue", "Seen with Jane Doe", to: plainItem, dataSet: plain)
+        try DICOMDeidentifier(key: key).deidentify(plain)
+        XCTAssertEqual(plain.sequence(forTagName: "ContentSequence")?.items.first?.elements.first?.textValues, ["Seen with Jane Doe"])
+    }
+
+    func testCleanGraphicsCleansTextAndLeavesBitmapsToTheProfile() throws {
+        let dataSet = try identifiedImage()
+        let (_, item) = try sequence("GraphicAnnotationSequence", in: dataSet)
+        let (_, text) = try sequence("TextObjectSequence", in: dataSet)
+        _ = dataSet.remove(dataElement: try XCTUnwrap(dataSet.element(forTagName: "TextObjectSequence")))
+        let inner = DataSequence(withTag: try XCTUnwrap(DicomSpec.shared.dataTag(forName: "TextObjectSequence")))
+        inner.vr = .SQ
+        inner.length = -1
+        text.parent = inner
+        inner.items.append(text)
+        inner.parent = item
+        item.elements.append(inner)
+        try add("UnformattedTextValue", "DOE JANE", to: text, dataSet: dataSet)
+        let overlay = DataElement(withTag: DataTag(withGroup: "6000", element: "3000"), dataset: dataSet)
+        overlay.vr = .OW
+        overlay.data = Data(repeating: 0xFF, count: 8)
+        overlay.length = 8
+        dataSet.add(element: overlay)
+        dataSet.sortElements()
+        var deidentifier = try DICOMDeidentifier(options: [.cleanGraphics], key: key)
+        deidentifier.cleansIdentifyingText = true
+        let report = deidentifier.deidentify(dataSet)
+        let value = dataSet.sequence(forTagName: "GraphicAnnotationSequence")?.items.first?.elements
+            .compactMap { $0 as? DataSequence }.first?.items.first?.elements.first { $0.name == "UnformattedTextValue" }
+        // Unformatted Text Value is a descriptor, D without Clean Descriptors.
+        XCTAssertEqual(value?.textValues, [DICOMDeidentifier.dummyText])
+        XCTAssertNil(dataSet.element(forTagName: "OverlayData"))
+        XCTAssertTrue(report.cleanedOptions.contains(.cleanGraphics))
+        XCTAssertEqual(codes(dataSet), ["113100", "113103"])
+    }
+
     func testFileMetaInformationIsReplaced() throws {
         let dataSet = try identifiedImage()
         let meta = try XCTUnwrap(DataElement(withTagName: "SourceApplicationEntityTitle", dataset: dataSet))
