@@ -202,6 +202,24 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     case notEnumerated = "has the value \"%1$@\", not one of the Enumerated Values %2$@"
     case missingFunctionalGroup = "is in neither the Shared nor every Per-Frame Functional Groups Sequence Item"
 
+    // MARK: Encapsulated documents (DICOMEncapsulatedDocumentCheck)
+
+    case encapsulatedMIMEMissing = "MIME Type of Encapsulated Document is missing or empty; the IOD requires %1$@"
+    case encapsulatedMIMEMismatch = "MIME Type of Encapsulated Document is %1$@, the IOD requires %2$@"
+    case encapsulatedDocumentMissing = "Encapsulated Document is missing"
+    case encapsulatedOddValue = "the Value of Encapsulated Document has an odd length, %1$@ bytes; OB is padded to an even length"
+    case encapsulatedTruncated = "Encapsulated Document Length is %1$@ bytes, more than the %2$@ bytes of the Value: the document is truncated"
+    case encapsulatedExtraBytes = "Encapsulated Document Length is %1$@ bytes, but the Value holds %2$@ more: only one byte of padding is allowed"
+    case encapsulatedPaddingByte = "the padding byte is %1$@H, not 00H"
+    case encapsulatedLengthAbsent = "Encapsulated Document Length is absent: the trailing 00H may be padding or the document's own last byte"
+    case encapsulatedNotPDF = "the document does not start with %1$@: it is not a PDF"
+    case encapsulatedNoPDFTrailer = "the document has no %1$@ in its last 1024 bytes: the PDF may be truncated"
+    case encapsulatedNotCDA = "the document has no ClinicalDocument element: it is not an HL7 CDA document"
+    case encapsulatedASCIISTL = "the document is an ASCII STL; the IOD holds binary STL only"
+    case encapsulatedSTLSize = "the binary STL declares %1$@ triangles, %2$@ bytes, but holds %3$@"
+    case encapsulatedSTLShort = "the document is shorter than the 84 bytes of a binary STL header"
+    case encapsulatedNotText = "the document is not UTF-8 text, as %1$@ files are"
+
     /// Whether a value problem keeps a format of ACR-NEMA: a warning, not an error.
     public var isACRNEMAFormat: Bool { self == .acrNemaDate || self == .acrNemaTime }
 }

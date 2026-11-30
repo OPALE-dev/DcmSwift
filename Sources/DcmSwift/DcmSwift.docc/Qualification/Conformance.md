@@ -358,6 +358,7 @@ DcmValidate reports for the 50 pydicom DICOMDIR test files without one.
 | Content | Support |
 | --- | --- |
 | Reading | PDF, CDA, STL, OBJ, and MTL, with Encapsulated Document Length (0042,0015) to remove the padding |
+| Checking | <ul><li>MIME Type of Encapsulated Document (0042,0012) against the IOD's</li><li>Encapsulated Document Length (0042,0015) against the Value: truncated, extra bytes, a padding byte other than 00H (PS3.5 6.2), an odd Value (PS3.5 7.1.1)</li><li>The content of its type: PDF header and trailer, CDA ClinicalDocument, binary STL and its triangle count, OBJ and MTL as UTF-8</li></ul> |
 | Making | <ul><li>The modules of each IOD: Patient and General Study from a context instance or new, Encapsulated Document Series, General or Enhanced General Equipment, SC Equipment or Manufacturing 3D Model, Frame of Reference for STL and OBJ</li><li>HL7 Instance Identifier from the CDA's id; binary STL only</li></ul> |
 
 DCMTK's pdf2dcm, cda2dcm, stl2dcm, and dcmencap documents are extracted
