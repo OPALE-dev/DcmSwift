@@ -44,6 +44,7 @@ defined by PS3.7 rather than the PS3.6 data-element registry.
 | Fixed-width numeric VR values | Scalar and multi-valued signed/unsigned integer and floating-point read/write with dictionary VM validation |
 | Lazy Bulk Data | Opt-in file-backed references and bounded reads for defined-length binary VRs and encapsulated Pixel Data Items |
 | Data Set comparison | <ul><li><code>DICOMDataSetComparison</code>: attributes paired by tag at each level, File Meta Information included or not; Sequence Items paired by position</li><li>Added and removed attributes and Items; VR and Value changes, character strings as decoded with the Specific Character Set, other Values as Little Endian bytes</li><li>An attribute repeated at one level paired by occurrence; encapsulated Pixel Data compared as its fragments</li></ul> |
+| Binary comparison | <ul><li><code>DICOMBinaryComparison</code>: each file cut into blocks (preamble, DICM, elements, Sequence and Item headers, delimitation items, fragments, unparsed bytes), paired by their path of tags and Item indexes</li><li>The longest run of pairs in the same order stays in place, the others are moved; blocks of one file only are inserted or removed</li><li>Each pair compared byte for byte, header (tag, VR, length) apart from value; bytes equal, modified, inserted, and removed</li></ul> |
 
 ### Pixel Data
 

@@ -516,7 +516,8 @@ public class DicomInputStream: OffsetInputStream {
         order:ByteOrder      = .LittleEndian,
         inTag:DataTag?                      = nil
     ) -> DataElement? {
-        let startOffset = offset
+        // A tag given was read already: the element starts at it.
+        let startOffset = inTag == nil ? offset : offset - 4
         
         // we try to read the tag only if no `inTag` given
         guard let tag = inTag ?? readDataTag(order: order) else {
