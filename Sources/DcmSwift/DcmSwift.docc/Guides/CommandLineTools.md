@@ -26,7 +26,7 @@ revision.
 - <doc:DcmRT> prints RT Structure Sets, Doses, and Plans.
 - <doc:DcmSeg> prints Segmentations and Parametric Maps, or makes binary Segmentations.
 - <doc:DcmAnonymize> de-identifies files with the PS3.15 Basic Profile and its options.
-- <doc:DcmIzer> demonstrates wrapping an ordinary image in a DICOM file.
+- <doc:DcmIzer> converts an image to a Secondary Capture or VL Photographic instance.
 - <doc:DcmSR> prints structured-report trees or renders them as HTML.
 
 ## Networking

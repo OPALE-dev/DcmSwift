@@ -4,186 +4,66 @@
 //
 //  Created by Rafael Warnault on 31/01/2022.
 //
+//  Converts an image to DICOM: a Secondary Capture Image, single-frame or
+//  multi-frame, or a VL Photographic Image. A JPEG file DICOM holds as it is
+//  is kept so; any other image ImageIO reads is decoded.
+//
 
-import Foundation
-import DcmSwift
 import ArgumentParser
-
-#if canImport(AppKit)
-import AppKit
-#endif
-
-
-extension Data {
-    var bytes: [UInt8] {
-        [UInt8](self)
-    }
-}
-
-
-// MARK: - Image encoding
-
-private protocol DcmIzerImageEncoder {
-    func encodeImage(atPath path: String) throws -> Data
-}
-
-
-private enum DcmIzerImageError: Error, CustomStringConvertible {
-    case cannotOpenImage(String)
-    case cannotCreateBitmap
-    case cannotEncodeJPEG2000
-    case unsupportedPlatform
-
-    var description: String {
-        switch self {
-        case .cannotOpenImage(let path):
-            return "Cannot open image at path: \(path)"
-        case .cannotCreateBitmap:
-            return "Cannot create bitmap representation from input image."
-        case .cannotEncodeJPEG2000:
-            return "Cannot encode input image as JPEG 2000."
-        case .unsupportedPlatform:
-            return """
-            Image conversion is not available on this platform yet.
-            The current implementation uses AppKit on macOS.
-            A Linux backend (for example libvips, ImageMagick, OpenJPEG or another native image library)
-            can be plugged into DcmIzerImageEncoder later.
-            """
-        }
-    }
-}
-
-
-#if canImport(AppKit)
-
-private struct AppleImageEncoder: DcmIzerImageEncoder {
-    func encodeImage(atPath path: String) throws -> Data {
-        guard let image = NSImage(contentsOfFile: path) else {
-            throw DcmIzerImageError.cannotOpenImage(path)
-        }
-
-        guard
-            let tiffRepresentation = image.tiffRepresentation,
-            let bitmap = NSBitmapImageRep(data: tiffRepresentation)
-        else {
-            throw DcmIzerImageError.cannotCreateBitmap
-        }
-
-        guard let data = bitmap.representation(
-            using: .jpeg2000,
-            properties: [:]
-        ) else {
-            throw DcmIzerImageError.cannotEncodeJPEG2000
-        }
-
-        return data
-    }
-}
-
-#endif
-
-
-private struct UnsupportedImageEncoder: DcmIzerImageEncoder {
-    func encodeImage(atPath path: String) throws -> Data {
-        throw DcmIzerImageError.unsupportedPlatform
-    }
-}
-
-
-private func makeImageEncoder() -> any DcmIzerImageEncoder {
-#if canImport(AppKit)
-    return AppleImageEncoder()
-#else
-    return UnsupportedImageEncoder()
-#endif
-}
-
-
-// MARK: - CLI
+import DcmSwift
+import Foundation
 
 struct DcmIzer: ParsableCommand {
-
     static let configuration = CommandConfiguration(
         commandName: "dcmizer",
-        abstract: "Convert an image to a DICOM file."
-    )
+        abstract: "Convert an image (JPEG, PNG, TIFF, …) to DICOM.")
 
-    @Argument(help: "Path of JPEG/PNG/TIFF image to dicomize")
-    var inputPath: String
+    @Argument(help: "The image to convert")
+    var input: String
 
-    @Argument(help: "Path of the DICOM output file")
-    var outputPath: String
+    @Argument(help: "The DICOM file to write; a folder when the image makes several instances")
+    var output: String
 
+    @Flag(help: "Make a VL Photographic Image rather than a Secondary Capture Image")
+    var photograph = false
+
+    @Flag(help: "One instance per page of a multi-page file, rather than one multi-frame instance")
+    var pagesApart = false
+
+    @Option(help: "A DICOM file of the same patient and study, whose attributes are copied")
+    var context: String?
 
     mutating func run() throws {
-        let encoder = makeImageEncoder()
-
-        let pixelData: Data
-
-        do {
-            pixelData = try encoder.encodeImage(atPath: inputPath)
-        } catch {
-            throw ValidationError(String(describing: error))
+        #if canImport(ImageIO) && canImport(CoreGraphics)
+        var contextDataSet: DataSet?
+        if let context {
+            guard let file = DicomFile(forPath: context), let dataSet = file.dataset else {
+                throw ValidationError("cannot read \(context) as DICOM")
+            }
+            contextDataSet = dataSet
         }
-
-        let dataset = DataSet()
-
-        _ = dataset.set(
-            value: 200,
-            forTagName: "FileMetaInformationGroupLength"
-        )
-
-        _ = dataset.set(
-            value: 0x0001,
-            forTagName: "FileMetaInformationVersion"
-        )
-
-        _ = dataset.set(
-            value: "1.2.840.10008.5.1.4.1.1.2",
-            forTagName: "MediaStorageSOPClassUID"
-        )
-
-        _ = dataset.set(
-            value: "1.2.300000.400000000.500000000000.6",
-            forTagName: "MediaStorageSOPInstanceUID"
-        )
-
-        _ = dataset.set(
-            value: "1.2.840.10008.1.2.1",
-            forTagName: "TransferSyntaxUID"
-        )
-
-        _ = dataset.set(
-            value: "John^Doe",
-            forTagName: "PatientName"
-        )
-
-        _ = dataset.set(
-            value: "12345678",
-            forTagName: "PatientID"
-        )
-
-        _ = dataset.set(
-            value: pixelData,
-            forTagName: "PixelData"
-        )
-
-        dataset.hasPreamble = true
-
-        guard let file = DicomFile(
-            withDataset: dataset,
-            hasPreamble: true
-        ) else {
-            throw ValidationError("Cannot create DICOM file.")
+        let images = try DICOMDicomizedImage.images(
+            contentsOf: URL(fileURLWithPath: input), kind: photograph ? .photograph : .secondaryCapture,
+            pagesAsFrames: !pagesApart)
+        let target = URL(fileURLWithPath: output)
+        if images.count > 1 {
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         }
-
-        guard file.write(atPath: outputPath) else {
-            throw ValidationError(
-                "Cannot write DICOM file at path: \(outputPath)"
-            )
+        // The instances of one image share a series.
+        var seriesUID: String?
+        for (index, image) in images.enumerated() {
+            let dataSet = try image.dataSet(context: contextDataSet, seriesInstanceUID: seriesUID,
+                                            instanceNumber: index + 1)
+            seriesUID = dataSet.string(forTag: "SeriesInstanceUID")
+            let syntax = dataSet.transferSyntax?.tsUID ?? TransferSyntax.explicitVRLittleEndian
+            let file = images.count > 1 ? target.appendingPathComponent(String(format: "%04d.dcm", index + 1)) : target
+            try dataSet.writePart10(to: file, transferSyntaxUID: syntax)
+            print("\(file.path): \(dataSet.string(forTag: "SOPClassUID") ?? "?"), \(syntax)")
         }
+        #else
+        throw ValidationError("image decoding needs ImageIO, on Apple platforms")
+        #endif
     }
 }
-
 
 DcmIzer.main()
