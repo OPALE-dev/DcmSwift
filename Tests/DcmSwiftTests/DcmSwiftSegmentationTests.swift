@@ -57,6 +57,29 @@ final class DcmSwiftSegmentationTests: XCTestCase {
             masks: [[nil, nil, nil]]), "every mask absent")
     }
 
+    func testCIELabToSRGB() throws {
+        // The D50 white of the PCS is sRGB white; black is black.
+        let white = DICOMCIELab(l: 100, a: 0, b: 0).sRGB
+        XCTAssertEqual(white.red, 1, accuracy: 0.002)
+        XCTAssertEqual(white.green, 1, accuracy: 0.002)
+        XCTAssertEqual(white.blue, 1, accuracy: 0.002)
+        XCTAssertEqual(DICOMCIELab(l: 0, a: 0, b: 0).sRGB.red, 0, accuracy: 0.001)
+        // sRGB red, green and blue in CIELab D50 (Bradford), as ICC tools give them.
+        for (lab, rgb) in [((54.29, 80.81, 69.89), (1.0, 0.0, 0.0)), ((87.82, -79.29, 80.99), (0.0, 1.0, 0.0)),
+                           ((29.57, 68.30, -112.03), (0.0, 0.0, 1.0))] {
+            let color = DICOMCIELab(l: lab.0, a: lab.1, b: lab.2).sRGB
+            XCTAssertEqual(color.red, rgb.0, accuracy: 0.01)
+            XCTAssertEqual(color.green, rgb.1, accuracy: 0.01)
+            XCTAssertEqual(color.blue, rgb.2, accuracy: 0.01)
+        }
+        // Scaled as stored, and back.
+        let stored = try XCTUnwrap(DICOMCIELab(scaled: [65535, 32896, 32896]))
+        XCTAssertEqual(stored.l, 100, accuracy: 0.001)
+        XCTAssertEqual(stored.a, 0, accuracy: 0.01)
+        XCTAssertEqual(stored.scaled, [65535, 32896, 32896])
+        XCTAssertNil(DICOMCIELab(scaled: [1, 2]))
+    }
+
     func testParametricMap() throws {
         let builder = DICOMDataSetBuilder()
         builder.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.30")

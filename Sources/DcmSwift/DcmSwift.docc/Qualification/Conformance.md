@@ -407,6 +407,7 @@ helpers remain for existing code. Making RT objects is not done.
 | Object | Support |
 | --- | --- |
 | Segmentation, reading | BINARY (bits packed across frames), FRACTIONAL with its maximum and type, LABELMAP; segments with their codes and algorithm; per frame, the segment, source images, and position, from the Per-Frame or Shared Functional Groups; native and compressed Pixel Data |
+| Colors | Recommended Display CIELab Value (PS3.3 C.10.7.1.1) as `DICOMCIELab`, scaled values read and written, and in sRGB: CIELab D50 to XYZ, Bradford adaptation to D65, sRGB primaries and transfer function, clipped |
 | Segmentation, making | BINARY Segmentations of single-frame source images of one series: Segment Sequence, Derivation Image with spatial locations preserved, Plane Position and Orientation, Pixel Measures, Dimension Index by segment and position, Common Instance Reference |
 | Parametric Map, reading | Float and Double Float Pixel Data, or integer Pixel Data, through the Real World Value Mapping (slope, intercept, units) of each frame |
 
