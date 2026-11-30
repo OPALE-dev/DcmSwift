@@ -124,6 +124,57 @@ final class DcmSwiftRTTests: XCTestCase {
         XCTAssertEqual(dvh.bins.map { [$0.width, $0.volume] }, [[1, 100], [1, 40]])
     }
 
+    /// A grid of 2 × 3 voxels of 2 mm (rows of 2 mm too) on 2 frames 4 mm apart, from (10, 20, 30).
+    private func doseGrid(offsets: String, orientation: String = "1\\0\\0\\0\\1\\0") throws -> DICOMRTDoseGrid {
+        let builder = Builder()
+        builder.element("SOPClassUID", "1.2.840.10008.5.1.4.1.1.481.2")
+        builder.element("DoseUnits", "GY")
+        builder.element("DoseGridScaling", "0.5")
+        builder.element("SamplesPerPixel", Data([1, 0]), vr: .US)
+        builder.element("PhotometricInterpretation", "MONOCHROME2")
+        builder.element("Rows", Data([2, 0]), vr: .US)
+        builder.element("Columns", Data([3, 0]), vr: .US)
+        builder.element("NumberOfFrames", "2")
+        builder.element("BitsAllocated", Data([16, 0]), vr: .US)
+        builder.element("BitsStored", Data([16, 0]), vr: .US)
+        builder.element("HighBit", Data([15, 0]), vr: .US)
+        builder.element("PixelRepresentation", Data([0, 0]), vr: .US)
+        builder.element("ImagePositionPatient", "10\\20\\30")
+        builder.element("ImageOrientationPatient", orientation)
+        builder.element("PixelSpacing", "2\\2")
+        builder.element("GridFrameOffsetVector", offsets)
+        // Frame 0: 0 2 4 / 6 8 10; frame 1: the same plus 20.
+        let values: [UInt16] = [0, 4, 8, 12, 16, 20, 40, 44, 48, 52, 56, 60]
+        builder.element("PixelData", values.withUnsafeBufferPointer { Data(buffer: $0) }, vr: .OW)
+        return try XCTUnwrap(DICOMRTDose(dataSet: builder.dataSet)).grid()
+    }
+
+    func testDoseGridIsSampledInThePatient() throws {
+        let grid = try doseGrid(offsets: "0\\4")
+        XCTAssertEqual(grid.frameDistances, [0, 4])
+        XCTAssertEqual(grid.maximum, 30)
+        // At voxel centres.
+        XCTAssertEqual(grid.dose(at: [10, 20, 30]), 0)
+        XCTAssertEqual(grid.dose(at: [14, 22, 30]), 10)
+        XCTAssertEqual(grid.dose(at: [12, 20, 34]), 22)
+        // Between them, in the plane and between frames.
+        XCTAssertEqual(try XCTUnwrap(grid.dose(at: [11, 21, 30])), 4, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(grid.dose(at: [12, 22, 31])), 13, accuracy: 1e-9)
+        // Outside.
+        XCTAssertNil(grid.dose(at: [9, 20, 30]))
+        XCTAssertNil(grid.dose(at: [10, 23, 30]))
+        XCTAssertNil(grid.dose(at: [10, 20, 35]))
+        // Absolute offsets are the z of the frames.
+        let absolute = try doseGrid(offsets: "30\\34")
+        XCTAssertEqual(absolute.frameDistances, [0, 4])
+        XCTAssertEqual(absolute.dose(at: [12, 20, 34]), 22)
+        // A sagittal grid: rows along y, columns along -z, frames along x.
+        let sagittal = try doseGrid(offsets: "0\\4", orientation: "0\\1\\0\\0\\0\\-1")
+        XCTAssertEqual(sagittal.normal, [-1, 0, 0])
+        XCTAssertEqual(sagittal.dose(at: [10, 24, 28]), 10)
+        XCTAssertEqual(sagittal.dose(at: [6, 22, 30]), 22)
+    }
+
     func testPlan() throws {
         let builder = Builder()
         builder.element("SOPClassUID", "1.2.840.10008.5.1.4.1.1.481.5")

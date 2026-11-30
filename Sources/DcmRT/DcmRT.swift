@@ -19,6 +19,9 @@ struct DcmRT: ParsableCommand {
     @Flag(help: "Print JSON, with the contour points, dose values, and control points")
     var json = false
 
+    @Option(help: "Print as JSON the dose of an RT Dose at the voxel centres of the plane at this z, in mm, interpolated between frames")
+    var dosePlane: Double?
+
     mutating func run() throws {
         guard let file = DicomFile(forPath: path), let dataSet = file.dataset else {
             throw ValidationError("cannot read \(path) as DICOM")
@@ -46,6 +49,21 @@ struct DcmRT: ParsableCommand {
                 print("  \(roi.number). \(roi.name) \(roi.interpretedType ?? ""): \(roi.contours.count) contours\(volume)")
             }
         } else if let dose = DICOMRTDose(dataSet: dataSet) {
+            if let z = dosePlane {
+                let grid = try dose.grid()
+                // The voxel centres of the first frame, moved along the normal to z.
+                let shift = (z - grid.position[2]) / (grid.normal[2] == 0 ? 1 : grid.normal[2])
+                try output(["z": z, "dose": (0..<grid.rows).map { row in
+                    (0..<grid.columns).map { column -> Any in
+                        let point = (0..<3).map { axis in
+                            grid.position[axis] + grid.rowDirection[axis] * grid.columnSpacing * Double(column)
+                                + grid.columnDirection[axis] * grid.rowSpacing * Double(row) + grid.normal[axis] * shift
+                        }
+                        return nullable(grid.dose(at: point))
+                    }
+                }])
+                return
+            }
             if json {
                 try output(["dose": [
                     "units": dose.units, "type": dose.type, "summationType": dose.summationType, "rows": dose.rows,

@@ -395,11 +395,12 @@ the samples as Little Endian and its values are corrected first.
 | --- | --- |
 | RT Structure Set | ROIs: number, name, description, Frame of Reference, generation algorithm, display color, interpreted type; contours: geometric type, points, referenced images |
 | RT Dose | Units, type, summation, grid geometry, Grid Frame Offset Vector, dose values (stored values × Dose Grid Scaling) for native and compressed Pixel Data; DVHs with their ROIs, type, units, and bins |
+| Dose at a point | `DICOMRTDoseGrid.dose(at:)`: the grid placed by Image Position and Orientation (Patient), Pixel Spacing, and Grid Frame Offset Vector, relative when its first value is 0, else the z of each frame (C.8.8.3.2); trilinear interpolation between the voxel centres, none outside them; a grid of one frame sampled within half a voxel of its plane |
 | RT Plan | Label, geometry, prescription (Target Prescription Dose), fraction groups, beams with their control points (values carried over from the previous control point) and metersets |
 
 On the pydicom test files and a private corpus, ROIs, contour points, dose
 grids and values, DVHs, prescriptions, and beam metersets equal those of
-dicompyler-core. The older `DicomRT`, `Dose`, `Plan`, and `StructureSet`
+dicompyler-core. `Scripts/crosscheck/rt_dose_planes.py` compares the dose sampled at every voxel centre of the planes of each frame, and halfway between them, with dicompyler-core's `GetDoseGrid`, which interpolates linearly between frames: equal within 1e-6 Gy on the RT Doses of DicomiX's synthetic corpus. The older `DicomRT`, `Dose`, `Plan`, and `StructureSet`
 helpers remain for existing code. Making RT objects is not done.
 
 ## Segmentations and Parametric Maps (PS3.3 A.51, A.75)

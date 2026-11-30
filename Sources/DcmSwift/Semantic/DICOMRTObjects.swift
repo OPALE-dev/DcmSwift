@@ -288,6 +288,119 @@ public struct DICOMRTDose: Sendable {
     }
 }
 
+extension DICOMRTDose {
+    /// The dose grid read once, to sample it at points of the patient.
+    public func grid() throws -> DICOMRTDoseGrid {
+        try DICOMRTDoseGrid(dose: self, values: (0..<frames).flatMap { try dose(frame: $0) })
+    }
+}
+
+/// The dose grid of an RT Dose in the patient coordinate system (PS3.3
+/// C.8.8.3.2): frames of Rows × Columns voxels at Image Position (Patient),
+/// along Image Orientation (Patient), and Grid Frame Offset Vector along the
+/// normal: relative to the position when its first value is 0, else the
+/// z of each frame, as only an axial grid may give it.
+public struct DICOMRTDoseGrid: Sendable {
+    public let columns: Int
+    public let rows: Int
+    public let frames: Int
+    /// Dose Units: GY or RELATIVE.
+    public let units: String
+    public let position: [Double]
+    /// Direction cosines of a row (along the columns) and of a column.
+    public let rowDirection: [Double]
+    public let columnDirection: [Double]
+    public let normal: [Double]
+    public let rowSpacing: Double
+    public let columnSpacing: Double
+    /// The distance of each frame from the position, along the normal.
+    public let frameDistances: [Double]
+    /// The doses, frame after frame, row by row, in Dose Units.
+    public let values: [Double]
+
+    public struct GridError: Error, CustomStringConvertible {
+        public let description: String
+    }
+
+    init(dose: DICOMRTDose, values: [Double]) throws {
+        guard dose.imagePosition.count == 3, dose.imageOrientation.count == 6, dose.pixelSpacing.count == 2,
+              dose.rows > 0, dose.columns > 0, dose.frames > 0, values.count == dose.rows * dose.columns * dose.frames
+        else { throw GridError(description: "the dose grid lacks its position, orientation, spacing, or values") }
+        columns = dose.columns
+        rows = dose.rows
+        frames = dose.frames
+        units = dose.units
+        position = dose.imagePosition
+        rowDirection = Array(dose.imageOrientation[0..<3])
+        columnDirection = Array(dose.imageOrientation[3..<6])
+        let normal = [rowDirection[1] * columnDirection[2] - rowDirection[2] * columnDirection[1],
+                  rowDirection[2] * columnDirection[0] - rowDirection[0] * columnDirection[2],
+                  rowDirection[0] * columnDirection[1] - rowDirection[1] * columnDirection[0]]
+        self.normal = normal
+        rowSpacing = dose.pixelSpacing[0]
+        columnSpacing = dose.pixelSpacing[1]
+        let offsets = dose.frameOffsets.count == dose.frames ? dose.frameOffsets
+            : (dose.frames == 1 ? [0] : [])
+        guard offsets.count == dose.frames else {
+            throw GridError(description: "Grid Frame Offset Vector has \(dose.frameOffsets.count) values for \(dose.frames) frames")
+        }
+        // Absolute offsets are z positions; the normal of an axial grid is z.
+        frameDistances = offsets.first == 0 ? offsets : offsets.map { ($0 - dose.imagePosition[2]) * (normal[2] < 0 ? -1 : 1) }
+        self.values = values
+    }
+
+    /// The dose of a voxel.
+    public func value(column: Int, row: Int, frame: Int) -> Double {
+        values[(frame * rows + row) * columns + column]
+    }
+
+    /// The dose at a point of the patient, in millimeters, interpolated
+    /// between the eight voxels around it (trilinear); nil outside the grid.
+    /// A grid of one frame is sampled in its plane, up to half a voxel's
+    /// smaller spacing away from it.
+    public func dose(at point: [Double]) -> Double? {
+        guard point.count == 3 else { return nil }
+        let offset = (0..<3).map { point[$0] - position[$0] }
+        func dot(_ a: [Double], _ b: [Double]) -> Double { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+        let column = dot(offset, rowDirection) / columnSpacing
+        let row = dot(offset, columnDirection) / rowSpacing
+        let distance = dot(offset, normal)
+        let tolerance = 1e-6
+        guard column >= -tolerance, column <= Double(columns - 1) + tolerance,
+              row >= -tolerance, row <= Double(rows - 1) + tolerance else { return nil }
+        // The two frames around the point, the distances in either order.
+        let frame: (Int, Int, Double)
+        if frames == 1 {
+            guard abs(distance - frameDistances[0]) <= min(rowSpacing, columnSpacing) / 2 else { return nil }
+            frame = (0, 0, 0)
+        } else {
+            var found: (Int, Int, Double)?
+            for index in 0..<(frames - 1) {
+                let a = frameDistances[index], b = frameDistances[index + 1]
+                let low = min(a, b), high = max(a, b)
+                if distance >= low - tolerance && distance <= high + tolerance, high > low {
+                    found = (index, index + 1, min(1, max(0, (distance - a) / (b - a))))
+                    break
+                }
+            }
+            guard let found else { return nil }
+            frame = found
+        }
+        let c0 = min(max(Int(column.rounded(.down)), 0), columns - 1), r0 = min(max(Int(row.rounded(.down)), 0), rows - 1)
+        let c1 = min(c0 + 1, columns - 1), r1 = min(r0 + 1, rows - 1)
+        let fc = min(1, max(0, column - Double(c0))), fr = min(1, max(0, row - Double(r0)))
+        func plane(_ f: Int) -> Double {
+            let top = value(column: c0, row: r0, frame: f) * (1 - fc) + value(column: c1, row: r0, frame: f) * fc
+            let bottom = value(column: c0, row: r1, frame: f) * (1 - fc) + value(column: c1, row: r1, frame: f) * fc
+            return top * (1 - fr) + bottom * fr
+        }
+        return plane(frame.0) * (1 - frame.2) + plane(frame.1) * frame.2
+    }
+
+    /// The highest dose of the grid.
+    public var maximum: Double { values.max() ?? 0 }
+}
+
 /// An RT Plan (PS3.3 A.20): prescription, fractions, and beams.
 public struct DICOMRTPlan: Sendable {
     public struct ControlPoint: Sendable {
