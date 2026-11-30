@@ -168,6 +168,19 @@ try report.dataSet(context: imageOfTheStudy).writePart10(to: url)
 let extracted = DICOMEncapsulatedDocument(dataSet: dataSet)?.document
 ```
 
+## Images from outside DICOM
+
+``DICOMDicomizedImage`` makes a Secondary Capture or VL Photographic instance
+of decoded samples, or of a JPEG file kept as it is; on Apple platforms,
+`images(contentsOf:kind:pagesAsFrames:)` reads any file ImageIO reads:
+
+```swift
+for image in try DICOMDicomizedImage.images(contentsOf: url, kind: .secondaryCapture) {
+    let dataSet = try image.dataSet(context: imageOfTheStudy)
+    try dataSet.writePart10(to: target, transferSyntaxUID: dataSet.transferSyntax!.tsUID)
+}
+```
+
 ## Waveforms
 
 ``DICOMWaveform`` reads the multiplex groups of the Waveform Sequence: channels

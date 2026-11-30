@@ -364,6 +364,19 @@ DCMTK's pdf2dcm, cda2dcm, stl2dcm, and dcmencap documents are extracted
 byte for byte, dcmdecap extracts DcmSwift's, and both DcmValidate and
 dicom-validator accept DcmSwift's instances.
 
+## Images from outside DICOM (PS3.3 A.8, A.32.4; PS3.5 8.2.1)
+
+| Content | Support |
+| --- | --- |
+| IODs | <ul><li>Secondary Capture Image; Multi-frame Grayscale Byte, Grayscale Word, and True Color Secondary Capture Image, frames as pages (Page Number Vector)</li><li>VL Photographic Image, one 8-bit frame</li></ul> |
+| Pixels | <ul><li>Native: 8- or 16-bit grayscale (MONOCHROME2), 8- or 16-bit RGB, Explicit VR Little Endian</li><li>JPEG kept as it is: Process 1 under JPEG Baseline, Processes 2 and 4 under JPEG Extended; MONOCHROME2, YBR_FULL_422 when the chrominance is subsampled, YBR_FULL otherwise, RGB with an Adobe transform 0</li><li>Lossy Image Compression and its method for a JPEG, and for samples decoded from a lossy format</li></ul> |
+| Making | Patient and General Study from a context instance or new, a series shared or new, SC Equipment with Conversion Type WSD, Acquisition Context empty for a photograph |
+
+Progressive, lossless, arithmetic coded, and hierarchical JPEG are decoded
+and stored native. DCMTK's img2dcm gives the same Transfer Syntax and
+Photometric Interpretation for the same JPEG files, dcmdjpeg decodes
+DcmSwift's, and pydicom decodes the pixels of the source.
+
 ## Waveforms (PS3.3 C.10.9)
 
 | Content | Support |

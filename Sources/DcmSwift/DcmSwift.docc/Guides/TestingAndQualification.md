@@ -188,6 +188,17 @@ extracts them:
 python3 Scripts/crosscheck/encapsulated_documents.py .build/debug /path/to/standard
 ```
 
+## Images from outside DICOM
+
+`Scripts/crosscheck/dicomized_images.py` converts PNG, TIFF, and JPEG images
+made with Pillow with DcmIzer, validates the instances, compares their pixels
+decoded by pydicom with the source, decodes the JPEG ones with dcmdjpeg, and
+compares them with DCMTK's img2dcm:
+
+```sh
+python3 Scripts/crosscheck/dicomized_images.py .build/debug
+```
+
 ## Waveforms
 
 `Scripts/crosscheck/waveforms.py` compares DcmWaveform with pydicom's

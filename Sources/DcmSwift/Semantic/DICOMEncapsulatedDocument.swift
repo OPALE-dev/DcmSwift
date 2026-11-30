@@ -97,40 +97,31 @@ public struct DICOMEncapsulatedDocument: Sendable {
             .flatMap(DICOMCode.init(item:))
     }
 
-    /// A new instance holding the document. The patient and study come from
-    /// `context`, such as an image of the same study, when given; otherwise
-    /// a new study is made with empty patient attributes.
-    public func dataSet(context: DataSet? = nil, seriesNumber: Int = 1, instanceNumber: Int = 1,
-                        date: Date = Date()) -> DataSet {
+    /// A new instance holding the document.
+    ///
+    /// - Parameters:
+    ///   - context: An instance of the same patient and study, such as an
+    ///     image of the study, whose Patient and General Study attributes are
+    ///     copied; without it, a new study is made with empty patient
+    ///     attributes.
+    ///   - seriesInstanceUID: The series of the instance, to gather several
+    ///     documents in one series; a new series when nil.
+    ///   - seriesNumber: Series Number (0020,0011).
+    ///   - instanceNumber: Instance Number (0020,0013).
+    ///   - date: The date and time of the content.
+    public func dataSet(context: DataSet? = nil, seriesInstanceUID: String? = nil, seriesNumber: Int = 1,
+                        instanceNumber: Int = 1, date: Date = Date()) -> DataSet {
         let dataSet = DataSet()
         func set(_ name: String, _ value: Any) { _ = dataSet.set(value: value, forTagName: name) }
-        func text(_ name: String) -> String { context?.element(forTagName: name)?.textValues?.first ?? "" }
-        let calendar = Calendar(identifier: .gregorian)
-        let parts = calendar.dateComponents(in: TimeZone.current, from: date)
-        let day = String(format: "%04d%02d%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
-        let time = String(format: "%02d%02d%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        let (day, time) = DICOMNewInstance.dateAndTime(date)
 
-        // Characters outside ASCII need UTF-8.
-        let texts = [title, conceptName?.meaning ?? "", text("PatientName"), text("StudyDescription")]
-        if texts.contains(where: { $0.unicodeScalars.contains { $0.value > 0x7F } }) {
-            set("SpecificCharacterSet", "ISO_IR 192")
-        }
+        DICOMNewInstance.setCharacterSet(of: dataSet, texts: [title, conceptName?.meaning ?? ""], context: context)
         set("SOPClassUID", kind.sopClassUID)
         set("SOPInstanceUID", Self.newUID())
-        // Patient and General Study.
-        for name in ["PatientName", "PatientID", "PatientBirthDate", "PatientSex", "StudyDate", "StudyTime",
-                     "ReferringPhysicianName", "StudyID", "AccessionNumber"] {
-            set(name, text(name))
-        }
-        if !text("StudyDescription").isEmpty { set("StudyDescription", text("StudyDescription")) }
-        set("StudyInstanceUID", context?.string(forTag: "StudyInstanceUID") ?? Self.newUID())
-        if context == nil {
-            set("StudyDate", day)
-            set("StudyTime", time)
-        }
+        DICOMNewInstance.setPatientAndStudy(of: dataSet, context: context, day: day, time: time)
         // Encapsulated Document Series.
         set("Modality", kind.isModel ? "M3D" : "DOC")
-        set("SeriesInstanceUID", Self.newUID())
+        set("SeriesInstanceUID", seriesInstanceUID ?? Self.newUID())
         set("SeriesNumber", String(seriesNumber))
         // General Equipment, SC Equipment or Enhanced General Equipment.
         set("Manufacturer", "DcmSwift")
@@ -196,9 +187,7 @@ public struct DICOMEncapsulatedDocument: Sendable {
         return attribute("extension").map { "\(root)^\($0)" } ?? root
     }
 
-    static func newUID() -> String {
-        "2.25." + DICOMDeidentifier.decimal(withUnsafeBytes(of: UUID().uuid) { Array($0) })
-    }
+    static func newUID() -> String { DICOMNewInstance.newUID() }
 
     private func addCode(_ name: String, _ code: DICOMCode, to dataSet: DataSet) {
         guard let tag = DicomSpec.shared.dataTag(forName: name) else { return }

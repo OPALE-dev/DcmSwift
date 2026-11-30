@@ -213,6 +213,7 @@ on every platform.
 | Native DICOM Model XML (PS3.19 A.1) | <ul><li><code>DICOMXML</code> encode and decode, <code>DcmPrint -f XML</code></li><li>Every output of the pydicom test files and local corpus validates against the normative schema and matches pydicom through the PS3.18 F.3 mapping</li></ul> |
 | Encoding validation (PS3.5, PS3.10) | <ul><li><code>DicomFile.validate()</code>: VR, VM, even lengths and lexical rules of each Value, padding, File Meta Information and its Group Length, unique and ascending tags, Private Creators</li></ul> |
 | IOD validation (PS3.3) | <ul><li>Findings, encoding checks and read failures as <code>DICOMDiagnostic</code> templates, for translation</li><li><code>DICOMIODValidator</code>, <code>DcmValidate</code>, and <code>DcmServer --validate</code></li><li>Reports nothing dicom-validator does not, on the pydicom test files and the local corpus</li></ul> |
+| Images from outside DICOM (PS3.3 A.8, A.32.4) | <ul><li><code>DICOMDicomizedImage</code> and <code>DcmIzer</code>: Secondary Capture, single- or multi-frame, and VL Photographic; JPEG kept as it is, other images decoded with ImageIO</li><li>Checked with pydicom and DCMTK (dcmdjpeg, img2dcm); the instances made pass DcmValidate</li></ul> |
 | Encapsulated documents (PS3.3 A.45, A.85) | <ul><li><code>DICOMEncapsulatedDocument</code> and <code>DcmDocument</code>: PDF, CDA, STL, OBJ, MTL</li><li>Exchanged with DCMTK both ways; the instances made pass DcmValidate and dicom-validator</li></ul> |
 | Waveforms (PS3.3 C.10.9) | <ul><li><code>DICOMWaveform</code> and <code>DcmWaveform</code>: multiplex groups, channels, every sample interpretation including G.711 mu-law and A-law</li><li>Samples and values equal to those of pydicom on its ECG and on files of every interpretation</li></ul> |
 | Radiotherapy (PS3.3 A.18 to A.20) | <ul><li><code>DICOMRTStructureSet</code>, <code>DICOMRTDose</code>, <code>DICOMRTPlan</code>, and <code>DcmRT</code>: ROIs, contours, and volumes, dose grids and DVHs, prescriptions and beams</li><li>Equal to dicompyler-core on the pydicom test files and the local corpus</li></ul> |
@@ -257,7 +258,7 @@ Every tool documents its options with `--help`.
 | [DcmRT](Sources/DcmSwift/DcmSwift.docc/Commands/DcmRT.md) | Print RT Structure Sets, Doses, and Plans |
 | [DcmSeg](Sources/DcmSwift/DcmSwift.docc/Commands/DcmSeg.md) | Print Segmentations and Parametric Maps, or make binary Segmentations |
 | [DcmAnonymize](Sources/DcmSwift/DcmSwift.docc/Commands/DcmAnonymize.md) | De-identify files with the PS3.15 Basic Profile and its options |
-| [DcmIzer](Sources/DcmSwift/DcmSwift.docc/Commands/DcmIzer.md) | Wrap a JPEG, PNG, or TIFF image in a DICOM file |
+| [DcmIzer](Sources/DcmSwift/DcmSwift.docc/Commands/DcmIzer.md) | Convert a JPEG, PNG, TIFF, or other image to a Secondary Capture or VL Photographic instance |
 | [DcmSR](Sources/DcmSwift/DcmSwift.docc/Commands/DcmSR.md) | Print a Structured Report tree as text, HTML, or JSON, or make a TID 1500 Measurement Report |
 | [DcmEcho](Sources/DcmSwift/DcmSwift.docc/Commands/DcmEcho.md) | Verification SCU |
 | [DcmStore](Sources/DcmSwift/DcmSwift.docc/Commands/DcmStore.md) | Storage SCU, with optional Storage Commitment |
