@@ -269,9 +269,22 @@ public struct DICOMRTDose: Sendable {
         try DICOMImageRenderer(dataset: dataSet).storedValues(frame: frame).map { Double($0) * gridScaling }
     }
 
-    /// The highest dose of the grid.
+    /// The highest dose of the grid: the extreme stored value of all the
+    /// frames, read once, times Dose Grid Scaling.
     public func maximumDose() throws -> Double {
-        try (0..<frames).map { try dose(frame: $0).max() ?? 0 }.max() ?? 0
+        guard frames > 0 else { return 0 }
+        let renderer = try DICOMImageRenderer(dataset: dataSet)
+        var highest = Int64.min
+        var lowest = Int64.max
+        for frame in 0..<frames {
+            for value in try renderer.storedValues(frame: frame) {
+                if value > highest { highest = value }
+                if value < lowest { lowest = value }
+            }
+        }
+        guard highest >= lowest else { return 0 }
+        // A negative scaling, not allowed but met, turns the lowest stored value into the highest dose.
+        return max(Double(highest) * gridScaling, Double(lowest) * gridScaling)
     }
 }
 
