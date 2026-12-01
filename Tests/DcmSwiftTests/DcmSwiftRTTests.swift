@@ -175,6 +175,46 @@ final class DcmSwiftRTTests: XCTestCase {
         XCTAssertEqual(sagittal.dose(at: [6, 22, 30]), 22)
     }
 
+    /// Planes across the grid, as dose(at:) samples them point by point.
+    func testDosesOnAPlaneAsAtEachPoint() throws {
+        func check(_ grid: DICOMRTDoseGrid, _ geometry: DICOMImageGeometry, step: Int, file: StaticString = #filePath, line: UInt = #line) {
+            let sampled = grid.doses(on: geometry, step: step)
+            XCTAssertEqual(sampled.columns, (geometry.columns + step - 1) / step, file: file, line: line)
+            XCTAssertEqual(sampled.rows, (geometry.rows + step - 1) / step, file: file, line: line)
+            var inside = 0
+            for row in 0..<sampled.rows {
+                for column in 0..<sampled.columns {
+                    let point = geometry.patientPosition(of: .init(column: Double(column * step), row: Double(row * step)))
+                    let value = sampled.values[row * sampled.columns + column]
+                    if let expected = grid.dose(at: point) {
+                        inside += 1
+                        XCTAssertEqual(value, expected, accuracy: 1e-9, "(\(column), \(row))", file: file, line: line)
+                    } else {
+                        XCTAssertTrue(value.isNaN, "(\(column), \(row)) outside", file: file, line: line)
+                    }
+                }
+            }
+            XCTAssertGreaterThan(inside, 0, file: file, line: line)
+        }
+        func geometry(_ position: [Double], _ orientation: [Double], spacing: Double = 0.5, size: Int = 16) throws -> DICOMImageGeometry {
+            try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: position, orientation: orientation)),
+                                             columns: size, rows: size, rowSpacing: spacing, columnSpacing: spacing))
+        }
+        // Axial between the frames, coronal and oblique through them; frames
+        // relative, absolute, and absolute in descending order.
+        for offsets in ["0\\4", "30\\34", "34\\30"] {
+            let grid = try doseGrid(offsets: offsets)
+            check(grid, try geometry([9, 19, 31.5], [1, 0, 0, 0, 1, 0]), step: 1)
+            check(grid, try geometry([9, 19, 31.5], [1, 0, 0, 0, 1, 0]), step: 3)
+            check(grid, try geometry([9, 21, 35], [1, 0, 0, 0, 0, -1], spacing: 0.4), step: 1)
+            let s = 1 / 2.0.squareRoot()
+            check(grid, try geometry([9, 19, 29], [1, 0, 0, 0, s, s], spacing: 0.3), step: 2)
+        }
+        // The sagittal grid.
+        let sagittal = try doseGrid(offsets: "0\\4", orientation: "0\\1\\0\\0\\0\\-1")
+        check(sagittal, try geometry([5, 19, 29], [1, 0, 0, 0, 1, 0], spacing: 0.4), step: 1)
+    }
+
     func testPlan() throws {
         let builder = Builder()
         builder.element("SOPClassUID", "1.2.840.10008.5.1.4.1.1.481.5")

@@ -397,6 +397,7 @@ the samples as Little Endian and its values are corrected first.
 | RT Structure Set | ROIs: number, name, description, Frame of Reference, generation algorithm, display color, interpreted type; contours: geometric type, points, referenced images |
 | RT Dose | Units, type, summation, grid geometry, Grid Frame Offset Vector, dose values (stored values × Dose Grid Scaling) for native and compressed Pixel Data; DVHs with their ROIs, type, units, and bins |
 | Dose at a point | `DICOMRTDoseGrid.dose(at:)`: the grid placed by Image Position and Orientation (Patient), Pixel Spacing, and Grid Frame Offset Vector, relative when its first value is 0, else the z of each frame (C.8.8.3.2); trilinear interpolation between the voxel centres, none outside them; a grid of one frame sampled within half a voxel of its plane |
+| Dose on an image plane | `DICOMRTDoseGrid.doses(on:step:)`: the dose of `dose(at:)` at the centre of every pixel, or every `step` pixels, of a plane placed by its geometry; the grid coordinates stepped linearly across the plane, the frames found by binary search when their distances are in order, else point by point |
 | RT Plan | Label, geometry, prescription (Target Prescription Dose), fraction groups, beams with their control points (values carried over from the previous control point) and metersets |
 
 On the pydicom test files and a private corpus, ROIs, contour points, dose

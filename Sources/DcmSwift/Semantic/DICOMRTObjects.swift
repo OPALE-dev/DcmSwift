@@ -397,6 +397,83 @@ public struct DICOMRTDoseGrid: Sendable {
         return plane(frame.0) * (1 - frame.2) + plane(frame.1) * frame.2
     }
 
+    /// The doses at the centers of the pixels of an image plane, every
+    /// `step` pixels along its rows and its columns, row by row; nan outside
+    /// the grid. Each is the dose `dose(at:)` gives at that point, without
+    /// its cost: the grid coordinates move linearly across the plane, and the
+    /// frames around a point are found by a binary search when their
+    /// distances are in order (else by `dose(at:)`, point by point).
+    public func doses(on geometry: DICOMImageGeometry, step: Int = 1) -> (values: [Double], columns: Int, rows: Int) {
+        let step = max(1, step)
+        let outColumns = (geometry.columns + step - 1) / step, outRows = (geometry.rows + step - 1) / step
+        var out = [Double](repeating: .nan, count: outColumns * outRows)
+        func dot(_ a: [Double], _ b: [Double]) -> Double { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+        // The grid coordinates of the first pixel, and their change from pixel to pixel sampled.
+        let origin = geometry.patientPosition(of: .init(column: 0, row: 0))
+        let offset = (0..<3).map { origin[$0] - position[$0] }
+        let alongRow = geometry.plane.row.map { $0 * geometry.columnSpacing * Double(step) }
+        let alongColumn = geometry.plane.column.map { $0 * geometry.rowSpacing * Double(step) }
+        let base = (dot(offset, rowDirection) / columnSpacing, dot(offset, columnDirection) / rowSpacing, dot(offset, normal))
+        let perColumn = (dot(alongRow, rowDirection) / columnSpacing, dot(alongRow, columnDirection) / rowSpacing, dot(alongRow, normal))
+        let perRow = (dot(alongColumn, rowDirection) / columnSpacing, dot(alongColumn, columnDirection) / rowSpacing, dot(alongColumn, normal))
+        let ascending = zip(frameDistances, frameDistances.dropFirst()).allSatisfy { $0 < $1 }
+        let descending = zip(frameDistances, frameDistances.dropFirst()).allSatisfy { $0 > $1 }
+        guard frames == 1 || ascending || descending else {
+            for row in 0..<outRows {
+                for column in 0..<outColumns {
+                    let point = geometry.patientPosition(of: .init(column: Double(column * step), row: Double(row * step)))
+                    if let value = dose(at: point) { out[row * outColumns + column] = value }
+                }
+            }
+            return (out, outColumns, outRows)
+        }
+        // The distances ascending, with the frame of each.
+        let sorted = ascending || frames == 1 ? frameDistances : frameDistances.reversed()
+        let sortedFrames = ascending || frames == 1 ? Array(0..<frames) : Array((0..<frames).reversed())
+        let tolerance = 1e-6
+        let lastColumn = Double(columns - 1), lastRow = Double(rows - 1)
+        let slab = min(rowSpacing, columnSpacing) / 2
+        values.withUnsafeBufferPointer { grid in
+            func plane(_ f: Int, _ c0: Int, _ c1: Int, _ r0: Int, _ r1: Int, _ fc: Double, _ fr: Double) -> Double {
+                let top = grid[(f * rows + r0) * columns + c0] * (1 - fc) + grid[(f * rows + r0) * columns + c1] * fc
+                let bottom = grid[(f * rows + r1) * columns + c0] * (1 - fc) + grid[(f * rows + r1) * columns + c1] * fc
+                return top * (1 - fr) + bottom * fr
+            }
+            for row in 0..<outRows {
+                for column in 0..<outColumns {
+                    let x = Double(column), y = Double(row)
+                    let c = base.0 + perColumn.0 * x + perRow.0 * y
+                    let r = base.1 + perColumn.1 * x + perRow.1 * y
+                    let d = base.2 + perColumn.2 * x + perRow.2 * y
+                    guard c >= -tolerance, c <= lastColumn + tolerance, r >= -tolerance, r <= lastRow + tolerance else { continue }
+                    let f0: Int, f1: Int, t: Double
+                    if frames == 1 {
+                        guard abs(d - frameDistances[0]) <= slab else { continue }
+                        (f0, f1, t) = (0, 0, 0)
+                    } else {
+                        guard d >= sorted[0] - tolerance, d <= sorted[frames - 1] + tolerance else { continue }
+                        // The last distance at or below d, short of the last.
+                        var low = 0, high = frames - 1
+                        while high - low > 1 {
+                            let middle = (low + high) / 2
+                            if sorted[middle] <= d { low = middle } else { high = middle }
+                        }
+                        // As dose(at:): from the frame first in the file's order.
+                        let (first, second) = ascending ? (low, low + 1) : (low + 1, low)
+                        let da = sorted[first], db = sorted[second]
+                        (f0, f1, t) = (sortedFrames[first], sortedFrames[second], min(1, max(0, (d - da) / (db - da))))
+                    }
+                    let c0 = min(max(Int(c.rounded(.down)), 0), columns - 1), r0 = min(max(Int(r.rounded(.down)), 0), rows - 1)
+                    let c1 = min(c0 + 1, columns - 1), r1 = min(r0 + 1, rows - 1)
+                    let fc = min(1, max(0, c - Double(c0))), fr = min(1, max(0, r - Double(r0)))
+                    let first = plane(f0, c0, c1, r0, r1, fc, fr)
+                    out[row * outColumns + column] = t == 0 ? first : first * (1 - t) + plane(f1, c0, c1, r0, r1, fc, fr) * t
+                }
+            }
+        }
+        return (out, outColumns, outRows)
+    }
+
     /// The highest dose of the grid.
     public var maximum: Double { values.max() ?? 0 }
 }
