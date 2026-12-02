@@ -1,0 +1,466 @@
+//
+//  DICOMPresentationState.swift
+//  DcmSwift
+//
+//  A Grayscale Softcopy Presentation State (PS3.3 A.33.1): how images
+//  stored elsewhere are to be shown. It names its images, and gives the
+//  graphics and the texts drawn over them (C.10.5) in layers (C.10.7), the
+//  shutter that masks them (C.7.6.11), the area displayed (C.10.4), the
+//  rotation and the flip (C.10.6), and the grayscale transformations
+//  (C.11.1, C.11.8, C.11.6). A state that does not hold together is read
+//  as far as it goes, and says what is wrong with it.
+//
+
+import Foundation
+
+public struct DICOMPresentationState: Sendable, Equatable {
+    /// An image the state, or a part of it, applies to.
+    public struct ImageReference: Sendable, Equatable {
+        public let sopClassUID: String
+        public let sopInstanceUID: String
+        /// Referenced Frame Number, from 1; empty for every frame.
+        public let frames: [Int]
+
+        public func holds(_ sopInstanceUID: String, frame: Int) -> Bool {
+            self.sopInstanceUID == sopInstanceUID && (frames.isEmpty || frames.contains(frame + 1))
+        }
+    }
+
+    /// What coordinates are counted in.
+    public enum Units: String, Sendable {
+        /// Pixels of the image, column then row, 0\0 at the top left corner of the first pixel.
+        case pixel = "PIXEL"
+        /// Fractions of the area displayed, 0\0 at its top left, 1\1 at its bottom right.
+        case display = "DISPLAY"
+    }
+
+    public struct Point: Sendable, Equatable {
+        public let x: Double
+        public let y: Double
+        public init(x: Double, y: Double) { self.x = x; self.y = y }
+    }
+
+    /// An item of Text Object Sequence.
+    public struct Text: Sendable, Equatable {
+        public let text: String
+        /// The box the text is written in, when it has one.
+        public let boxUnits: Units
+        public let topLeft: Point?
+        public let bottomRight: Point?
+        /// LEFT, RIGHT or CENTER.
+        public let justification: String
+        /// The point the text is about, when it has one.
+        public let anchorUnits: Units
+        public let anchor: Point?
+        public let anchorIsVisible: Bool
+    }
+
+    /// An item of Graphic Object Sequence.
+    public struct Graphic: Sendable, Equatable {
+        public enum Kind: String, Sendable {
+            case point = "POINT"
+            case polyline = "POLYLINE"
+            case interpolated = "INTERPOLATED"
+            /// Its center, then a point of its perimeter.
+            case circle = "CIRCLE"
+            /// The ends of its major axis, then those of its minor axis.
+            case ellipse = "ELLIPSE"
+        }
+        public let kind: Kind
+        public let units: Units
+        public let points: [Point]
+        public let isFilled: Bool
+    }
+
+    /// An item of Graphic Annotation Sequence: what is drawn in a layer, over some images.
+    public struct Annotation: Sendable, Equatable {
+        public let layer: String
+        /// Empty for every image of the state.
+        public let references: [ImageReference]
+        public let texts: [Text]
+        public let graphics: [Graphic]
+    }
+
+    /// An item of Graphic Layer Sequence.
+    public struct Layer: Sendable, Equatable {
+        public let name: String
+        public let order: Int
+        public let layerDescription: String?
+        /// Recommended Display Grayscale Value, 0 to 65535.
+        public let grayscale: Int?
+        /// Recommended Display CIELab Value, as written: L, a, b on 16 bits.
+        public let cielab: [Int]?
+    }
+
+    /// Display Shutter: what lies outside every shape given is masked.
+    public struct Shutter: Sendable, Equatable {
+        public struct Rectangle: Sendable, Equatable {
+            /// Columns and rows of the image, from 1; the edges themselves are shown.
+            public let left: Int, right: Int, upper: Int, lower: Int
+        }
+        public struct Circle: Sendable, Equatable {
+            public let centerRow: Int, centerColumn: Int, radius: Int
+        }
+        public let rectangle: Rectangle?
+        public let circle: Circle?
+        /// Row and column of each vertex, from 1.
+        public let polygon: [(row: Int, column: Int)]
+        /// The group of the Overlay Plane of the state that is the shutter (Bitmap Display Shutter).
+        public let bitmapGroup: UInt16?
+        /// Shutter Presentation Value, a P-Value: 0 is black, 65535 white.
+        public let presentationValue: Int?
+
+        public static func == (a: Shutter, b: Shutter) -> Bool {
+            a.rectangle == b.rectangle && a.circle == b.circle && a.bitmapGroup == b.bitmapGroup
+                && a.presentationValue == b.presentationValue && a.polygon.count == b.polygon.count
+                && zip(a.polygon, b.polygon).allSatisfy { $0.row == $1.row && $0.column == $1.column }
+        }
+
+        /// Whether a pixel of the image, from 0, is masked by the shapes; the bitmap is not looked at.
+        public func masks(row: Int, column: Int) -> Bool {
+            if let rectangle, column + 1 < rectangle.left || column + 1 > rectangle.right
+                || row + 1 < rectangle.upper || row + 1 > rectangle.lower { return true }
+            if let circle {
+                let dx = Double(column + 1 - circle.centerColumn), dy = Double(row + 1 - circle.centerRow)
+                if dx * dx + dy * dy > Double(circle.radius * circle.radius) { return true }
+            }
+            if polygon.count >= 3 {
+                // Even-odd, at the center of the pixel.
+                let x = Double(column) + 0.5, y = Double(row) + 0.5
+                var inside = false
+                var last = polygon[polygon.count - 1]
+                for vertex in polygon {
+                    let ax = Double(vertex.column) - 0.5, ay = Double(vertex.row) - 0.5
+                    let bx = Double(last.column) - 0.5, by = Double(last.row) - 0.5
+                    if (ay > y) != (by > y), x < (bx - ax) * (y - ay) / (by - ay) + ax { inside.toggle() }
+                    last = vertex
+                }
+                if !inside { return true }
+            }
+            return false
+        }
+    }
+
+    /// An item of Displayed Area Selection Sequence.
+    public struct DisplayedArea: Sendable, Equatable {
+        public let references: [ImageReference]
+        /// Column and row, from 1, of the pixels at its corners, both shown.
+        public let left: Int, top: Int, right: Int, bottom: Int
+        /// SCALE TO FIT, TRUE SIZE or MAGNIFY.
+        public let sizeMode: String
+        /// Presentation Pixel Spacing, row then column, in mm.
+        public let pixelSpacing: [Double]?
+        /// Presentation Pixel Aspect Ratio, vertical then horizontal.
+        public let aspectRatio: [Int]?
+        public let magnification: Double?
+    }
+
+    /// An item of Softcopy VOI LUT Sequence.
+    public struct VOI: Sendable, Equatable {
+        public let references: [ImageReference]
+        public let center: Double?
+        public let width: Double?
+        public let explanation: String?
+        /// VOI LUT Function: LINEAR when absent.
+        public let function: String
+        /// Whether it gives a table (VOI LUT Sequence) in place of a window.
+        public let hasTable: Bool
+    }
+
+    public enum Issue: Sendable, Equatable {
+        /// The SOP Class is not that of a Grayscale Softcopy Presentation State.
+        case otherSOPClass(String)
+        /// No Referenced Series Sequence, or no image in it.
+        case noReferencedImage
+        /// A part of the state names an image the state does not reference.
+        case imageNotReferenced(part: String, sopInstanceUID: String)
+        /// An annotation lies in a layer that Graphic Layer Sequence does not define.
+        case layerNotDefined(String)
+        /// A graphic of an unknown type, or without enough points for its type.
+        case graphicUnreadable(type: String, points: Int)
+        /// A text with neither a box nor an anchor point.
+        case textWithoutPlace(String)
+        /// Shutter Shape names a shape whose attributes are missing.
+        case shutterIncomplete(String)
+        /// Image Rotation is not 0, 90, 180 or 270.
+        case rotation(Int)
+        /// A Displayed Area without its two corners.
+        case areaIncomplete
+        /// No Softcopy Presentation LUT: neither a shape nor a table.
+        case noPresentationLUT
+    }
+
+    public let sopClassUID: String
+    public let sopInstanceUID: String
+    public let label: String?
+    public let stateDescription: String?
+    public let creator: String?
+    /// Presentation Creation Date and Time, as written.
+    public let created: String?
+    public let references: [ImageReference]
+    public let annotations: [Annotation]
+    public let layers: [Layer]
+    public let shutter: Shutter?
+    public let areas: [DisplayedArea]
+    /// Image Rotation, clockwise, in degrees: 0, 90, 180 or 270; nil without a Spatial Transformation.
+    public let rotation: Int?
+    /// Image Horizontal Flip, after the rotation.
+    public let isFlipped: Bool
+    public let windows: [VOI]
+    /// Rescale Intercept and Slope of the state, when it gives them.
+    public let rescale: (intercept: Double, slope: Double)?
+    public let hasModalityTable: Bool
+    /// Presentation LUT Shape: IDENTITY or INVERSE.
+    public let presentationShape: String?
+    public let hasPresentationTable: Bool
+    public let issues: [Issue]
+
+    public static func == (a: DICOMPresentationState, b: DICOMPresentationState) -> Bool {
+        a.sopInstanceUID == b.sopInstanceUID && a.references == b.references && a.annotations == b.annotations
+            && a.layers == b.layers && a.shutter == b.shutter && a.areas == b.areas && a.rotation == b.rotation
+            && a.isFlipped == b.isFlipped && a.windows == b.windows && a.presentationShape == b.presentationShape
+            && a.issues == b.issues
+    }
+
+    /// Grayscale Softcopy Presentation State Storage.
+    public static let grayscaleSOPClassUID = "1.2.840.10008.5.1.4.1.1.11.1"
+
+    /// Whether a Data Set is a presentation state: by its SOP Class, or by its Modality.
+    public static func isPresentationState(_ dataSet: DataSet) -> Bool {
+        let scope = DICOMAttributeScope(dataset: dataSet)
+        return (scope.strings("SOPClassUID").first ?? "").hasPrefix("1.2.840.10008.5.1.4.1.1.11.")
+            || scope.strings("Modality").first == "PR"
+    }
+
+    /// Whether the state references a frame of an image, from 0.
+    public func applies(to sopInstanceUID: String, frame: Int = 0) -> Bool {
+        references.contains { $0.holds(sopInstanceUID, frame: frame) }
+    }
+
+    private static func holds(_ references: [ImageReference], _ sopInstanceUID: String, _ frame: Int) -> Bool {
+        references.isEmpty || references.contains { $0.holds(sopInstanceUID, frame: frame) }
+    }
+
+    /// The annotations drawn over a frame of an image, in the order of their layers.
+    public func annotations(for sopInstanceUID: String, frame: Int = 0) -> [Annotation] {
+        let order = Dictionary(layers.map { ($0.name, $0.order) }, uniquingKeysWith: { first, _ in first })
+        return annotations.enumerated()
+            .filter { Self.holds($0.element.references, sopInstanceUID, frame) }
+            .sorted { (order[$0.element.layer] ?? Int.max, $0.offset) < (order[$1.element.layer] ?? Int.max, $1.offset) }
+            .map(\.element)
+    }
+
+    public func area(for sopInstanceUID: String, frame: Int = 0) -> DisplayedArea? {
+        areas.first { Self.holds($0.references, sopInstanceUID, frame) }
+    }
+
+    public func window(for sopInstanceUID: String, frame: Int = 0) -> VOI? {
+        windows.first { Self.holds($0.references, sopInstanceUID, frame) }
+    }
+
+    /// Reads a presentation state; nil when the Data Set is not one.
+    public init?(dataSet: DataSet) {
+        guard Self.isPresentationState(dataSet) else { return nil }
+        let scope = DICOMAttributeScope(dataset: dataSet)
+        var issues: [Issue] = []
+        func text(_ scope: DICOMAttributeScope, _ keyword: String) -> String? {
+            var value = scope.strings(keyword).joined(separator: "\\")
+            // A date or a time is not kept as text: read as written.
+            if value.isEmpty, let data = scope.element(keyword).flatMap({ try? $0.loadData() }) {
+                value = String(decoding: data, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
+            }
+            return value.isEmpty ? nil : value
+        }
+        func images(_ scope: DICOMAttributeScope) -> [ImageReference] {
+            scope.items("ReferencedImageSequence").map { item in
+                let image = DICOMAttributeScope(item: item)
+                return ImageReference(sopClassUID: image.strings("ReferencedSOPClassUID").first ?? "",
+                                      sopInstanceUID: image.strings("ReferencedSOPInstanceUID").first ?? "",
+                                      frames: (image.doubles("ReferencedFrameNumber") ?? []).map { Int($0) })
+            }
+        }
+        func points(_ values: [Double]) -> [Point] {
+            stride(from: 0, to: values.count - 1, by: 2).map { Point(x: values[$0], y: values[$0 + 1]) }
+        }
+
+        sopClassUID = scope.strings("SOPClassUID").first ?? ""
+        sopInstanceUID = scope.strings("SOPInstanceUID").first ?? ""
+        if sopClassUID != Self.grayscaleSOPClassUID { issues.append(.otherSOPClass(sopClassUID)) }
+        label = text(scope, "ContentLabel")
+        stateDescription = text(scope, "ContentDescription")
+        creator = text(scope, "ContentCreatorName")
+        created = [text(scope, "PresentationCreationDate"), text(scope, "PresentationCreationTime")].compactMap { $0 }
+            .joined(separator: " ").nilIfEmpty
+
+        let references = scope.items("ReferencedSeriesSequence").flatMap { images(DICOMAttributeScope(item: $0)) }
+        self.references = references
+        if references.isEmpty { issues.append(.noReferencedImage) }
+        func check(_ part: String, _ named: [ImageReference]) {
+            for image in named where !references.contains(where: { $0.sopInstanceUID == image.sopInstanceUID }) {
+                issues.append(.imageNotReferenced(part: part, sopInstanceUID: image.sopInstanceUID))
+            }
+        }
+
+        let layers = scope.items("GraphicLayerSequence").map { item -> Layer in
+            let layer = DICOMAttributeScope(item: item)
+            return Layer(name: layer.strings("GraphicLayer").first ?? "", order: layer.integer("GraphicLayerOrder") ?? 0,
+                         layerDescription: text(layer, "GraphicLayerDescription"),
+                         grayscale: layer.integer("GraphicLayerRecommendedDisplayGrayscaleValue"),
+                         cielab: layer.element("GraphicLayerRecommendedDisplayCIELabValue").map { layer.words(of: $0).map(Int.init) })
+        }
+        self.layers = layers
+
+        annotations = scope.items("GraphicAnnotationSequence").map { item -> Annotation in
+            let annotation = DICOMAttributeScope(item: item)
+            let named = images(annotation)
+            check("GraphicAnnotationSequence", named)
+            let layer = annotation.strings("GraphicLayer").first ?? ""
+            if !layers.contains(where: { $0.name == layer }), !issues.contains(.layerNotDefined(layer)) {
+                issues.append(.layerNotDefined(layer))
+            }
+            let texts = annotation.items("TextObjectSequence").map { item -> Text in
+                let object = DICOMAttributeScope(item: item)
+                let value = (object.element("UnformattedTextValue")?.value as? String ?? "")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+                let topLeft = points(object.numbers("BoundingBoxTopLeftHandCorner")).first
+                let bottomRight = points(object.numbers("BoundingBoxBottomRightHandCorner")).first
+                let anchor = points(object.numbers("AnchorPoint")).first
+                if (topLeft == nil || bottomRight == nil) && anchor == nil { issues.append(.textWithoutPlace(value)) }
+                return Text(text: value, boxUnits: Units(rawValue: object.strings("BoundingBoxAnnotationUnits").first ?? "") ?? .pixel,
+                            topLeft: topLeft, bottomRight: bottomRight,
+                            justification: object.strings("BoundingBoxTextHorizontalJustification").first ?? "LEFT",
+                            anchorUnits: Units(rawValue: object.strings("AnchorPointAnnotationUnits").first ?? "") ?? .pixel,
+                            anchor: anchor, anchorIsVisible: object.strings("AnchorPointVisibility").first == "Y")
+            }
+            let graphics = annotation.items("GraphicObjectSequence").compactMap { item -> Graphic? in
+                let object = DICOMAttributeScope(item: item)
+                let type = object.strings("GraphicType").first ?? ""
+                let found = points(object.numbers("GraphicData"))
+                let needed: [Graphic.Kind: Int] = [.point: 1, .polyline: 2, .interpolated: 2, .circle: 2, .ellipse: 4]
+                guard let kind = Graphic.Kind(rawValue: type), found.count >= (needed[kind] ?? 1) else {
+                    issues.append(.graphicUnreadable(type: type, points: found.count))
+                    return nil
+                }
+                return Graphic(kind: kind, units: Units(rawValue: object.strings("GraphicAnnotationUnits").first ?? "") ?? .pixel,
+                               points: found, isFilled: object.strings("GraphicFilled").first == "Y")
+            }
+            return Annotation(layer: layer, references: named, texts: texts, graphics: graphics)
+        }
+
+        // Display Shutter (C.7.6.11) and Bitmap Display Shutter (C.7.6.15).
+        let shapes = scope.strings("ShutterShape").filter { !$0.isEmpty }
+        if shapes.isEmpty {
+            shutter = nil
+        } else {
+            var rectangle: Shutter.Rectangle?, circle: Shutter.Circle?, polygon: [(row: Int, column: Int)] = [], bitmap: UInt16?
+            for shape in shapes {
+                switch shape {
+                case "RECTANGULAR":
+                    if let left = scope.integer("ShutterLeftVerticalEdge"), let right = scope.integer("ShutterRightVerticalEdge"),
+                       let upper = scope.integer("ShutterUpperHorizontalEdge"), let lower = scope.integer("ShutterLowerHorizontalEdge") {
+                        rectangle = .init(left: left, right: right, upper: upper, lower: lower)
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "CIRCULAR":
+                    let center = scope.numbers("CenterOfCircularShutter")
+                    if center.count >= 2, let radius = scope.integer("RadiusOfCircularShutter") {
+                        circle = .init(centerRow: Int(center[0]), centerColumn: Int(center[1]), radius: radius)
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "POLYGONAL":
+                    let vertices = scope.numbers("VerticesOfThePolygonalShutter")
+                    if vertices.count >= 6 {
+                        polygon = stride(from: 0, to: vertices.count - 1, by: 2).map { (Int(vertices[$0]), Int(vertices[$0 + 1])) }
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "BITMAP":
+                    if let group = scope.integer("ShutterOverlayGroup") { bitmap = UInt16(truncatingIfNeeded: group) }
+                    else { issues.append(.shutterIncomplete(shape)) }
+                default: issues.append(.shutterIncomplete(shape))
+                }
+            }
+            shutter = Shutter(rectangle: rectangle, circle: circle, polygon: polygon, bitmapGroup: bitmap,
+                              presentationValue: scope.integer("ShutterPresentationValue"))
+        }
+
+        areas = scope.items("DisplayedAreaSelectionSequence").compactMap { item -> DisplayedArea? in
+            let area = DICOMAttributeScope(item: item)
+            let named = images(area)
+            check("DisplayedAreaSelectionSequence", named)
+            let topLeft = area.numbers("DisplayedAreaTopLeftHandCorner"), bottomRight = area.numbers("DisplayedAreaBottomRightHandCorner")
+            guard topLeft.count >= 2, bottomRight.count >= 2 else {
+                issues.append(.areaIncomplete)
+                return nil
+            }
+            return DisplayedArea(references: named, left: Int(topLeft[0]), top: Int(topLeft[1]),
+                                 right: Int(bottomRight[0]), bottom: Int(bottomRight[1]),
+                                 sizeMode: area.strings("PresentationSizeMode").first ?? "SCALE TO FIT",
+                                 pixelSpacing: area.doubles("PresentationPixelSpacing"),
+                                 aspectRatio: area.doubles("PresentationPixelAspectRatio")?.map { Int($0) },
+                                 magnification: area.numbers("PresentationPixelMagnificationRatio").first)
+        }
+
+        if let turned = scope.integer("ImageRotation") {
+            if [0, 90, 180, 270].contains(turned) {
+                rotation = turned
+            } else {
+                rotation = 0
+                issues.append(.rotation(turned))
+            }
+        } else {
+            rotation = scope.element("ImageHorizontalFlip") == nil ? nil : 0
+        }
+        isFlipped = scope.strings("ImageHorizontalFlip").first == "Y"
+
+        windows = scope.items("SoftcopyVOILUTSequence").map { item -> VOI in
+            let voi = DICOMAttributeScope(item: item)
+            let named = images(voi)
+            check("SoftcopyVOILUTSequence", named)
+            return VOI(references: named, center: voi.doubles("WindowCenter")?.first, width: voi.doubles("WindowWidth")?.first,
+                       explanation: text(voi, "WindowCenterWidthExplanation"),
+                       function: voi.strings("VOILUTFunction").first.flatMap { $0.isEmpty ? nil : $0 } ?? "LINEAR",
+                       hasTable: !voi.items("VOILUTSequence").isEmpty)
+        }
+        if let intercept = scope.doubles("RescaleIntercept")?.first, let slope = scope.doubles("RescaleSlope")?.first {
+            rescale = (intercept, slope)
+        } else {
+            rescale = nil
+        }
+        hasModalityTable = !scope.items("ModalityLUTSequence").isEmpty
+        presentationShape = scope.strings("PresentationLUTShape").first.flatMap { $0.isEmpty ? nil : $0 }
+        hasPresentationTable = !scope.items("PresentationLUTSequence").isEmpty
+        if presentationShape == nil && !hasPresentationTable { issues.append(.noPresentationLUT) }
+        self.issues = issues
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+extension DICOMAttributeScope {
+    /// Every value of a numeric attribute, binary (US, SS, UL, SL, FL, FD) or text (IS, DS).
+    func numbers(_ keyword: String) -> [Double] {
+        guard let element = element(keyword) else { return [] }
+        let size: Int
+        switch element.vr {
+        case .US, .SS: size = 2
+        case .UL, .SL, .FL: size = 4
+        case .FD: size = 8
+        default: return doubles(keyword) ?? []
+        }
+        guard let data = try? element.loadData() else { return [] }
+        let bytes = [UInt8](data)
+        let bigEndian = element.byteOrder == .BigEndian
+        return stride(from: 0, to: bytes.count - size + 1, by: size).map { at -> Double in
+            var raw: UInt64 = 0
+            for index in 0..<size { raw |= UInt64(bytes[at + (bigEndian ? size - 1 - index : index)]) << UInt64(8 * index) }
+            switch element.vr {
+            case .US: return Double(raw)
+            case .SS: return Double(Int16(truncatingIfNeeded: raw))
+            case .UL: return Double(raw)
+            case .SL: return Double(Int32(truncatingIfNeeded: raw))
+            case .FL: return Double(Float(bitPattern: UInt32(truncatingIfNeeded: raw)))
+            default: return Double(bitPattern: raw)
+            }
+        }
+    }
+}
