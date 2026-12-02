@@ -65,6 +65,8 @@ public struct DICOMColorPalette: Equatable, Sendable {
         /// Red, Green and Blue Palette Color Lookup Table of a grayscale
         /// image, normal or segmented.
         case supplemental
+        /// Tables given by the caller: a palette of practice, not of the standard.
+        case custom
     }
 
     public let source: Source
@@ -94,6 +96,13 @@ public struct DICOMColorPalette: Equatable, Sendable {
         case .winter: channels = Self.expand(Self.winterSegments)
         }
         (red, green, blue) = (channels[0], channels[1], channels[2])
+    }
+
+    /// A palette of the caller's own: 256 entries of each channel, nil otherwise.
+    public init?(red: [UInt8], green: [UInt8], blue: [UInt8]) {
+        guard red.count == 256, green.count == 256, blue.count == 256 else { return nil }
+        source = .custom
+        (self.red, self.green, self.blue) = (red, green, blue)
     }
 
     /// The well-known palette of a SOP Instance UID; nil for another UID.

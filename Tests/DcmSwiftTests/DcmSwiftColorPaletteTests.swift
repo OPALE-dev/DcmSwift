@@ -144,4 +144,14 @@ final class DcmSwiftColorPaletteTests: XCTestCase {
         XCTAssertTrue(element.setValue(value), name)
         dataset.add(element: element)
     }
+
+    func testAPaletteOfTheCallerHas256EntriesOfEachChannel() throws {
+        let ramp = (0..<256).map { UInt8($0) }
+        let zero = [UInt8](repeating: 0, count: 256)
+        let palette = try XCTUnwrap(DICOMColorPalette(red: ramp, green: zero, blue: zero))
+        XCTAssertEqual(palette.source, .custom)
+        XCTAssertEqual(palette.color(at: 200).red, 200)
+        XCTAssertEqual(palette.color(at: 200).green, 0)
+        XCTAssertNil(DICOMColorPalette(red: Array(ramp.dropLast()), green: zero, blue: zero))
+    }
 }
