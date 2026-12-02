@@ -110,6 +110,43 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         return try XCTUnwrap(DICOMParametricMap(dataSet: builder.finish()))
     }
 
+    /// What applies to a frame comes from its Per-Frame Item, else from the Shared one (PS3.3 C.7.6.16).
+    func testFunctionalGroupsOfAFrameAndWhereTheyAreWritten() throws {
+        let builder = DICOMDataSetBuilder()
+        builder.set("NumberOfFrames", "2")
+        builder.set("WindowCenter", "40")
+        builder.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            builder.sequence("PixelMeasuresSequence", in: shared, items: [{ builder.set("PixelSpacing", ["2", "2"], in: $0) }])
+            builder.sequence("PlanePositionSequence", in: shared, items: [{ builder.set("ImagePositionPatient", ["0", "0", "9"], in: $0) }])
+        }])
+        builder.sequence("PerFrameFunctionalGroupsSequence", items: [{ group in
+            builder.sequence("PlanePositionSequence", in: group, items: [{ builder.set("ImagePositionPatient", ["0", "0", "1"], in: $0) }])
+            builder.sequence("FrameContentSequence", in: group, items: [{
+                builder.set("StackID", "1", in: $0)
+                builder.set("FrameAcquisitionDateTime", "20260101100000", in: $0)
+            }])
+        }, { _ in }])
+        let groups = DICOMFunctionalGroups(dataSet: builder.finish())
+        XCTAssertTrue(groups.isPresent)
+        XCTAssertEqual(groups.perFrameCount, 2)
+        XCTAssertEqual(groups.macro("PlanePositionSequence", frame: 0)?.source, .perFrame)
+        XCTAssertEqual(groups.numbers("ImagePositionPatient", in: "PlanePositionSequence", frame: 0)?.values, [0, 0, 1])
+        XCTAssertEqual(groups.numbers("ImagePositionPatient", in: "PlanePositionSequence", frame: 1)?.values, [0, 0, 9])
+        XCTAssertNil(groups.numbers("PixelSpacing", in: "PlanePositionSequence", frame: 0))
+        // The second frame has no position of its own: the shared one applies.
+        XCTAssertEqual(groups.macro("PlanePositionSequence", frame: 1)?.source, .shared)
+        XCTAssertEqual(groups.macro("PixelMeasuresSequence", frame: 0)?.source, .shared)
+        XCTAssertNil(groups.macro("FrameVOILUTSequence", frame: 0))
+        XCTAssertNil(groups.macro("PlanePositionSequence", frame: 7)?.source == .perFrame ? 1 : nil)
+        XCTAssertEqual(groups.source(of: "PixelSpacing", in: "PixelMeasuresSequence", frame: 1), .shared)
+        XCTAssertEqual(groups.source(of: "WindowCenter", in: "FrameVOILUTSequence", frame: 0), .dataSet)
+        XCTAssertNil(groups.source(of: "WindowWidth", in: "FrameVOILUTSequence", frame: 0))
+        XCTAssertEqual(groups.frameContent(frame: 0)?.stackID, "1")
+        XCTAssertEqual(groups.frameContent(frame: 0)?.acquisitionDateTime, "20260101100000")
+        XCTAssertNil(groups.frameContent(frame: 1))
+        XCTAssertFalse(DICOMFunctionalGroups(dataSet: DICOMDataSetBuilder().finish()).isPresent)
+    }
+
     func testParametricMapAsAVolumeInTheOrderOfItsPositions() throws {
         // Frames given out of order: 0 at z = 6, 1 at z = 0, 2 at z = 3.
         let map = try parametricMap(zs: [6, 0, 3])

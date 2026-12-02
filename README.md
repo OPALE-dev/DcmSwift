@@ -179,7 +179,7 @@ collection are readable (`frameFragments`, `frame(ofFragment:)`).
 | Grayscale pipeline | Modality LUT or rescale, then VOI LUT or LINEAR, LINEAR_EXACT, or SIGMOID window; MONOCHROME1 |
 | Color | RGB, YBR_FULL, YBR_FULL_422, Palette Color (including segmented) |
 | Samples | 1 to 32 bits, float and double, Big Endian |
-| Frames | Multi-frame images and functional groups |
+| Frames | Multi-frame images and functional groups; `DICOMFunctionalGroups` gives what applies to a frame and whether it is written per frame, shared, or at the top level |
 | Series | Slices ordered along the normal of their plane, with the gaps and mixed orientations reported |
 | Calibration | Pixel size in millimeters and its source: Pixel Spacing, Imager Pixel Spacing and magnification, scanned spacing, ultrasound regions |
 | Color palettes | The well-known palettes of PS3.6 annex B and the Supplemental Palette Color Lookup Table, applied after the VOI, with an optional inversion |
