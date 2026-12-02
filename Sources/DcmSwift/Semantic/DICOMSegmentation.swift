@@ -65,7 +65,7 @@ public struct DICOMSegmentation: Sendable {
     public let columns: Int
     public let segments: [Segment]
     public let frames: [Frame]
-    private let dataSet: DataSet
+    let dataSet: DataSet
 
     public init?(dataSet: DataSet) {
         guard ["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"].contains(dataSet.string(forTag: "SOPClassUID") ?? ""),

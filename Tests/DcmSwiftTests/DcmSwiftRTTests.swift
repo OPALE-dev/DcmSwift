@@ -149,6 +149,25 @@ final class DcmSwiftRTTests: XCTestCase {
         return try XCTUnwrap(DICOMRTDose(dataSet: builder.dataSet)).grid()
     }
 
+    func testTheDoseUnderAnROIOnTheVoxelsOfTheGrid() throws {
+        let grid = try doseGrid(offsets: "0\\4")
+        XCTAssertEqual(grid.geometry(frame: 1)?.plane.position, [10, 20, 34])
+        XCTAssertNil(grid.geometry(frame: 2))
+        // The two voxels on the right of the first row, on both frames: 2 and 4 Gy, then 22 and 24.
+        func contour(_ z: Double) -> DICOMRTStructureSet.Contour {
+            .init(geometricType: "CLOSED_PLANAR", points: [(11, 19, z), (15, 19, z), (15, 21, z), (11, 21, z)], referencedSOPInstanceUIDs: [])
+        }
+        let roi = DICOMRTStructureSet.ROI(number: 1, name: "PTV", description: nil, frameOfReferenceUID: nil, generationAlgorithm: nil,
+                                          color: nil, interpretedType: nil, contours: [contour(30), contour(34)])
+        let region = try roi.region(on: grid)
+        XCTAssertEqual(region.voxelCount, 4)
+        // Four voxels of 2 × 2 × 4 mm.
+        XCTAssertEqual(region.volume, 0.064, accuracy: 1e-12)
+        let statistics = grid.statistics(in: region)
+        XCTAssertEqual(statistics.mean, 13, accuracy: 1e-6)
+        XCTAssertEqual([statistics.minimum, statistics.maximum], [2, 24])
+    }
+
     func testDoseGridIsSampledInThePatient() throws {
         let grid = try doseGrid(offsets: "0\\4")
         XCTAssertEqual(grid.frameDistances, [0, 4])

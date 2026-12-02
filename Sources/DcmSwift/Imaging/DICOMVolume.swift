@@ -416,3 +416,21 @@ public struct DICOMVolume: Sendable {
         return fs > 0 ? plane(s0) * (1 - fs) + plane(s1) * fs : plane(s0)
     }
 }
+
+extension DICOMVolume {
+    /// The values under a region, at the centers of its voxels:
+    /// interpolated between those of the volume when they are not the same.
+    public func statistics(in region: DICOMRegion) -> DICOMRegionStatistics {
+        region.statistics { values(on: $0).values }
+    }
+
+    /// Whether the pixels of a plane are voxels of the volume: read there,
+    /// its values are those stored, not interpolated.
+    public func holds(_ geometry: DICOMImageGeometry) -> Bool {
+        func isWhole(_ place: (column: Double, row: Double, slice: Double)) -> Bool {
+            [place.column, place.row, place.slice].allSatisfy { abs($0 - $0.rounded()) < 1e-3 }
+        }
+        return isWhole(place(of: geometry.patientPosition(of: .init(column: 0, row: 0))))
+            && isWhole(place(of: geometry.patientPosition(of: .init(column: 1, row: 1))))
+    }
+}
