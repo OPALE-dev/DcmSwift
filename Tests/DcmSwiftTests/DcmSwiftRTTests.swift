@@ -169,6 +169,82 @@ final class DcmSwiftRTTests: XCTestCase {
         XCTAssertEqual([statistics.minimum, statistics.maximum], [2, 24])
     }
 
+    /// Axial CT slices of 8 × 6 pixels of 2 mm, 3 mm apart, from (10, 20, 30).
+    private func slices(_ count: Int) -> [DataSet] {
+        (0..<count).map { index in
+            let builder = DICOMDataSetBuilder()
+            builder.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.2")
+            builder.set("SOPInstanceUID", "1.2.826.0.1.3680043.10.7.\(index + 1)")
+            builder.set("SeriesInstanceUID", "1.2.826.0.1.3680043.10.7")
+            builder.set("StudyInstanceUID", "1.2.826.0.1.3680043.10.6")
+            builder.set("FrameOfReferenceUID", "1.2.826.0.1.3680043.10.8")
+            builder.set("PatientName", "Doe^Jane")
+            builder.set("Rows", UInt16(6), vr: .US)
+            builder.set("Columns", UInt16(8), vr: .US)
+            builder.set("PixelSpacing", ["2", "2"])
+            builder.set("ImageOrientationPatient", ["1", "0", "0", "0", "1", "0"])
+            builder.set("ImagePositionPatient", ["10", "20", String(30 + index * 3)])
+            return builder.finish()
+        }
+    }
+
+    func testTheContoursOfAMask() {
+        func mask(_ inside: (Int, Int) -> Bool) -> [Bool] { (0..<48).map { inside($0 % 8, $0 / 8) } }
+        // A rectangle: its four corners, half a pixel around its pixels.
+        let box = DICOMMaskContours.contours(of: mask { (2...4).contains($0) && (1...2).contains($1) }, columns: 8, rows: 6)
+        XCTAssertEqual(box.count, 1)
+        XCTAssertEqual(Set(box[0].map { "\($0.x),\($0.y)" }), ["1.5,0.5", "4.5,0.5", "4.5,2.5", "1.5,2.5"])
+        // A ring: its outside and its hole; two pixels apart: two contours; none of an empty mask.
+        XCTAssertEqual(DICOMMaskContours.contours(of: mask { (1...3).contains($0) && (1...3).contains($1) && !($0 == 2 && $1 == 2) },
+                                                  columns: 8, rows: 6).map(\.count).sorted(), [4, 4])
+        XCTAssertEqual(DICOMMaskContours.contours(of: mask { ($0 == 1 && $1 == 1) || ($0 == 5 && $1 == 4) }, columns: 8, rows: 6).count, 2)
+        XCTAssertTrue(DICOMMaskContours.contours(of: mask { _, _ in false }, columns: 8, rows: 6).isEmpty)
+        // An L: six corners, none along its straight edges.
+        XCTAssertEqual(DICOMMaskContours.contours(of: mask { ($0 == 1 && (1...3).contains($1)) || ($1 == 3 && (1...3).contains($0)) },
+                                                  columns: 8, rows: 6).map(\.count), [6])
+    }
+
+    func testAStructureSetMadeFromMasks() throws {
+        let images = slices(3)
+        func mask(_ inside: (Int, Int) -> Bool) -> [Bool] { (0..<48).map { inside($0 % 8, $0 / 8) } }
+        let ring = mask { (1...5).contains($0) && (1...4).contains($1) && !((3...3).contains($0) && (2...3).contains($1)) }
+        let dot = mask { $0 == 6 && $1 == 0 }
+        let dataSet = try DICOMRTStructureSet.make(
+            sources: images,
+            rois: [.init(name: "Ring", color: (255, 64, 32), generationAlgorithm: "SEMIAUTOMATIC", interpretedType: "GTV", masks: [ring, ring, nil]),
+                   .init(name: "Dot", masks: [nil, nil, dot])],
+            label: "Drawn")
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+
+        let set = try XCTUnwrap(DICOMRTStructureSet(dataSet: dataSet))
+        XCTAssertEqual(set.label, "Drawn")
+        XCTAssertEqual(set.rois.map(\.name), ["Ring", "Dot"])
+        XCTAssertEqual(set.rois.map(\.number), [1, 2])
+        XCTAssertEqual(set.rois[0].generationAlgorithm, "SEMIAUTOMATIC")
+        XCTAssertEqual(set.rois[0].interpretedType, "GTV")
+        XCTAssertEqual(set.rois[0].color.map { [$0.red, $0.green, $0.blue] }, [255, 64, 32])
+        XCTAssertEqual(set.rois[0].frameOfReferenceUID, "1.2.826.0.1.3680043.10.8")
+        // The ring on two images: its outside and its hole on each, drawn on that image.
+        XCTAssertEqual(set.rois[0].contours.count, 4)
+        XCTAssertTrue(set.rois[0].contours.allSatisfy { $0.geometricType == "CLOSED_PLANAR" })
+        XCTAssertEqual(Set(set.rois[0].contours.flatMap(\.referencedSOPInstanceUIDs)),
+                       ["1.2.826.0.1.3680043.10.7.1", "1.2.826.0.1.3680043.10.7.2"])
+        XCTAssertEqual(Set(set.rois[0].contours.map { $0.points[0].z }), [30, 33])
+        // Filled again on the images, the contours give the pixels of the masks back.
+        let geometries = try images.map { try XCTUnwrap(DICOMImageGeometry(dataset: $0)) }
+        let region = try set.rois[0].region(on: geometries, thickness: 3)
+        XCTAssertEqual(region.planes.count, 2)
+        for plane in region.planes { XCTAssertEqual(plane.pixels, ring.indices.filter { ring[$0] }) }
+        let single = try set.rois[1].region(on: geometries, thickness: 3)
+        XCTAssertEqual(single.planes.map(\.pixels), [[6]])
+        XCTAssertEqual(single.planes.first?.geometry.plane.position, [10, 20, 36])
+
+        XCTAssertThrowsError(try DICOMRTStructureSet.make(sources: images, rois: [.init(name: "x", masks: [nil, nil, nil])]), "every mask empty")
+        XCTAssertThrowsError(try DICOMRTStructureSet.make(sources: images, rois: [.init(name: "x", masks: [ring])]), "a mask per image")
+        XCTAssertThrowsError(try DICOMRTStructureSet.make(sources: [], rois: []))
+    }
+
     func testTheDoseGridAsAVolume() throws {
         // Two frames 4 mm apart: the volume has their values, in their place.
         let grid = try doseGrid(offsets: "0\\4")
