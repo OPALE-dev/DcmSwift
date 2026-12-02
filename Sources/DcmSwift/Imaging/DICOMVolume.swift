@@ -248,6 +248,91 @@ public struct DICOMVolume: Sendable {
         }
     }
 
+    /// How the voxels a thick section crosses become one value.
+    public enum Projection: String, Sendable, CaseIterable {
+        /// Maximum intensity projection (MIP).
+        case maximum
+        /// Minimum intensity projection (MinIP).
+        case minimum
+        /// The mean of the voxels crossed.
+        case average
+    }
+
+    /// The sections a thick section of `count` sections around `index` crosses: within the volume.
+    public func slabRange(along axis: Axis, at index: Int, count: Int) -> ClosedRange<Int> {
+        let last = self.count(along: axis) - 1
+        let lower = min(max(index - (max(count, 1) - 1) / 2, 0), last)
+        return lower...min(max(lower, index + max(count, 1) / 2), last)
+    }
+
+    /// A thick section: each of its values is the maximum, the minimum or
+    /// the mean of the voxels crossed along the axis, over `count` sections
+    /// around `index`. The voxels are projected as stored, then, across the
+    /// slices, rows are interpolated as in `section(_:at:isotropic:)`. With
+    /// one section it is that section.
+    public func slab(_ axis: Axis, at index: Int, count: Int, projection: Projection, isotropic: Bool = false) -> Section {
+        let range = slabRange(along: axis, at: index, count: count)
+        guard range.count > 1 else { return section(axis, at: index, isotropic: isotropic) }
+        let geometry = geometry(of: axis, at: index, isotropic: isotropic)
+        // The voxels projected: for a slice, rows × columns; across the slices, depth × width.
+        let width = geometry.columns
+        let lines = axis == .slice ? rows : depth
+        var flat = [Float](repeating: 0, count: width * lines)
+        let scale = 1 / Float(range.count)
+        flat.withUnsafeMutableBufferPointer { output in
+            values.withUnsafeBufferPointer { voxels in
+                func gather(_ target: Int, _ source: Int, first: Bool) {
+                    let value = voxels[source]
+                    if first { output[target] = value; return }
+                    switch projection {
+                    case .maximum: if value > output[target] { output[target] = value }
+                    case .minimum: if value < output[target] { output[target] = value }
+                    case .average: output[target] += value
+                    }
+                }
+                for through in range {
+                    let first = through == range.lowerBound
+                    switch axis {
+                    case .slice:
+                        let start = through * rows * columns
+                        for at in 0..<(rows * columns) { gather(at, start + at, first: first) }
+                    case .row:
+                        for slice in 0..<depth {
+                            let start = (slice * rows + through) * columns
+                            for c in 0..<columns { gather(slice * width + c, start + c, first: first) }
+                        }
+                    case .column:
+                        for slice in 0..<depth {
+                            for r in 0..<rows { gather(slice * width + r, (slice * rows + r) * columns + through, first: first) }
+                        }
+                    }
+                }
+                if projection == .average { for at in 0..<output.count { output[at] *= scale } }
+            }
+        }
+        if axis == .slice {
+            return Section(width: width, height: rows, values: flat, geometry: geometry, isInterpolated: false)
+        }
+        let height = geometry.rows
+        let step = geometry.rowSpacing / sliceSpacing
+        var section = [Float](repeating: 0, count: width * height)
+        let top = Double(depth - 1)
+        var interpolated = false
+        for r in 0..<height {
+            let place = max(0, top - Double(r) * step)
+            var lower = Int(place.rounded(.down))
+            var weight = Float(place - Double(lower))
+            if weight < 1e-6 { weight = 0 } else if weight > 1 - 1e-6 { lower += 1; weight = 0 }
+            if weight > 0 { interpolated = true }
+            let upper = min(depth - 1, lower + 1)
+            for c in 0..<width {
+                let a = flat[lower * width + c]
+                section[r * width + c] = weight > 0 ? a + (flat[upper * width + c] - a) * weight : a
+            }
+        }
+        return Section(width: width, height: height, values: section, geometry: geometry, isInterpolated: interpolated)
+    }
+
     /// The voxel of a point of the patient: column, row and slice, nearest;
     /// nil outside the volume.
     public func voxel(at point: [Double]) -> (column: Int, row: Int, slice: Int)? {

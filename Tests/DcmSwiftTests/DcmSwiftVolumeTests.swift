@@ -80,6 +80,60 @@ final class DcmSwiftVolumeTests: XCTestCase {
         XCTAssertEqual([sagittal.geometry.edgeLabels.left, sagittal.geometry.edgeLabels.right], ["A", "P"])
     }
 
+    /// A thick section is exactly the maximum, the minimum or the mean of the voxels it crosses (MIP, MinIP).
+    func testThickSectionsProjectTheVoxelsTheyCross() throws {
+        let columns = self.columns, rows = self.rows, depth = 12
+        var values = [Float](repeating: 0, count: columns * rows * depth)
+        var seed: UInt64 = 42
+        for at in values.indices {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            values[at] = Float((seed >> 33) % 4000) - 1000
+        }
+        let volume = DICOMVolume(first: geometry(z: 0), depth: depth, sliceSpacing: 2, values: values)
+        // 10 mm of slices 2 mm apart: five slices around the sixth, slices 3 to 7.
+        XCTAssertEqual(volume.slabRange(along: .slice, at: 5, count: 5), 3...7)
+        XCTAssertEqual(volume.slabRange(along: .slice, at: 0, count: 5), 0...2)
+        XCTAssertEqual(volume.slabRange(along: .slice, at: 11, count: 4), 10...11)
+        for projection in DICOMVolume.Projection.allCases {
+            func expected(_ crossed: [Float]) -> Float {
+                switch projection {
+                case .maximum: crossed.max()!
+                case .minimum: crossed.min()!
+                case .average: crossed.reduce(0, +) / Float(crossed.count)
+                }
+            }
+            let slice = volume.slab(.slice, at: 5, count: 5, projection: projection)
+            for row in 0..<rows {
+                for column in 0..<columns {
+                    let crossed = (3...7).map { volume.value(column: column, row: row, slice: $0) }
+                    XCTAssertEqual(slice.values[row * columns + column], expected(crossed), accuracy: 0.001)
+                }
+            }
+            // Across the slices, as stored: one row a slice, from the last; rows 1 to 3 crossed.
+            let across = volume.slab(.row, at: 2, count: 3, projection: projection)
+            XCTAssertEqual(across.width, columns)
+            XCTAssertEqual(across.height, depth)
+            for line in 0..<depth {
+                for column in 0..<columns {
+                    let crossed = (1...3).map { volume.value(column: column, row: $0, slice: depth - 1 - line) }
+                    XCTAssertEqual(across.values[line * columns + column], expected(crossed), accuracy: 0.001)
+                }
+            }
+            let side = volume.slab(.column, at: 4, count: 2, projection: projection)
+            XCTAssertEqual(side.width, rows)
+            let crossed = (4...5).map { volume.value(column: $0, row: 3, slice: depth - 1) }
+            XCTAssertEqual(side.values[3], expected(crossed), accuracy: 0.001)
+        }
+        // One section thick: the section itself; its geometry is that of the section at its middle.
+        XCTAssertEqual(volume.slab(.row, at: 2, count: 1, projection: .maximum).values, volume.section(.row, at: 2).values)
+        XCTAssertEqual(volume.slab(.slice, at: 5, count: 5, projection: .maximum).geometry.plane.position,
+                       volume.geometry(of: .slice, at: 5).plane.position)
+        // Interpolated between the slices after the projection.
+        let isotropic = volume.slab(.row, at: 2, count: 3, projection: .maximum, isotropic: true)
+        XCTAssertTrue(isotropic.isInterpolated)
+        XCTAssertEqual(isotropic.height, volume.section(.row, at: 2, isotropic: true).height)
+    }
+
     func testIsotropicSectionsInterpolateBetweenSlices() throws {
         let volume = try volume([0, 3, 6, 9])
         // Columns 1 mm apart: 9 mm across the slices make 10 rows.
