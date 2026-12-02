@@ -416,6 +416,7 @@ helpers remain for existing code. Making RT objects is not done.
 | Colors | Recommended Display CIELab Value (PS3.3 C.10.7.1.1) as `DICOMCIELab`, scaled values read and written, and in sRGB: CIELab D50 to XYZ, Bradford adaptation to D65, sRGB primaries and transfer function, clipped |
 | Segmentation, making | BINARY Segmentations of single-frame source images of one series: Segment Sequence, Derivation Image with spatial locations preserved, Plane Position and Orientation, Pixel Measures, Dimension Index by segment and position, Common Instance Reference |
 | Parametric Map, reading | Float and Double Float Pixel Data, or integer Pixel Data, through the Real World Value Mapping (slope, intercept, units) of each frame |
+| Parametric Map, volume | `geometry(frame:)` from the functional groups and `volume()`: the real-world values of the frames as a `DICOMVolume` in the order of their positions; refused with its reason when the frames are not a regular stack (several values at one position, uneven spacing, a frame without a plane); a map of one frame is a volume of one slice |
 
 On Segmentations highdicom makes (BINARY with two segments, FRACTIONAL, RLE
 compressed) and a Parametric Map, masks, segments, and values equal pydicom's.

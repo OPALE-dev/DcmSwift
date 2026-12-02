@@ -200,4 +200,41 @@ public struct DICOMParametricMap: Sendable {
         }
         return try DICOMImageRenderer(dataset: dataSet).storedValues(frame: frame).map { Double($0) * slope + intercept }
     }
+
+    /// The SOP Class UID of Parametric Map Storage (PS3.4 B.5).
+    public static let sopClassUID = "1.2.840.10008.5.1.4.1.1.30"
+
+    /// Frame of Reference UID (0020,0052).
+    public var frameOfReferenceUID: String? {
+        dataSet.string(forTag: "FrameOfReferenceUID").flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The plane, size and spacing of a frame, from its functional groups
+    /// (Plane Position, Plane Orientation, Pixel Measures; PS3.3 C.7.6.16.2).
+    public func geometry(frame: Int) -> DICOMImageGeometry? {
+        DICOMImageGeometry(dataset: dataSet, frame: frame)
+    }
+
+    /// The real-world values of every frame as one volume, the frames in
+    /// the order of their positions: for the map drawn over the images of
+    /// its Frame of Reference. Refused with its reason when the frames
+    /// are not a regular stack: several values at one position (two
+    /// mappings, a dimension other than space), uneven spacing, a frame
+    /// without a plane. A map of one frame is a volume of one slice.
+    ///
+    /// - Parameter maximumBytes: the memory the values may take.
+    public func volume(maximumBytes: Int = 1 << 30) throws -> DICOMVolume {
+        let geometries = (0..<frameCount).map { geometry(frame: $0) }
+        if frameCount == 1 {
+            guard let first = geometries[0] else { throw DICOMVolume.Refusal.missingGeometry(slice: 0) }
+            return DICOMVolume(first: first, depth: 1, sliceSpacing: first.rowSpacing, values: try values(frame: 0).map { Float($0) })
+        }
+        let order = DICOMSliceOrder(geometries.enumerated().map {
+            DICOMSliceOrder.Slice(plane: $1?.plane, instanceNumber: $0 + 1, sopInstanceUID: String($0))
+        })
+        let ordered = order.order.map { geometries[$0] }
+        return try DICOMVolume(ordered, order: order, maximumBytes: maximumBytes) { index in
+            try values(frame: order.order[index]).map { Float($0) }
+        }
+    }
 }

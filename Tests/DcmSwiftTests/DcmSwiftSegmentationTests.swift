@@ -80,6 +80,56 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         XCTAssertNil(DICOMCIELab(scaled: [1, 2]))
     }
 
+    /// A map of frames 2 × 2 at the positions given, each frame worth 10 × its number, with a slope of 0.5.
+    private func parametricMap(zs: [Double]) throws -> DICOMParametricMap {
+        let builder = DICOMDataSetBuilder()
+        builder.set("SOPClassUID", DICOMParametricMap.sopClassUID)
+        builder.set("FrameOfReferenceUID", "1.2.3.4")
+        builder.set("Rows", UInt16(2), vr: .US)
+        builder.set("Columns", UInt16(2), vr: .US)
+        builder.set("NumberOfFrames", String(zs.count))
+        builder.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            builder.sequence("RealWorldValueMappingSequence", in: shared, items: [{ item in
+                builder.set("RealWorldValueSlope", Data(withUnsafeBytes(of: (0.5).bitPattern.littleEndian) { Array($0) }), vr: .FD, in: item)
+                builder.set("RealWorldValueIntercept", Data(withUnsafeBytes(of: (0.0).bitPattern.littleEndian) { Array($0) }), vr: .FD, in: item)
+            }])
+            builder.sequence("PixelMeasuresSequence", in: shared, items: [{ builder.set("PixelSpacing", ["2", "2"], in: $0) }])
+            builder.sequence("PlaneOrientationSequence", in: shared, items: [{
+                builder.set("ImageOrientationPatient", ["1", "0", "0", "0", "1", "0"], in: $0)
+            }])
+        }])
+        builder.sequence("PerFrameFunctionalGroupsSequence", items: zs.map { z in
+            { group in
+                builder.sequence("PlanePositionSequence", in: group, items: [{
+                    builder.set("ImagePositionPatient", ["0", "0", String(z)], in: $0)
+                }])
+            }
+        })
+        let floats: [Float] = zs.indices.flatMap { [Float](repeating: Float(10 * $0), count: 4) }
+        builder.set("FloatPixelData", floats.withUnsafeBufferPointer { Data(buffer: $0) }, vr: .OF)
+        return try XCTUnwrap(DICOMParametricMap(dataSet: builder.finish()))
+    }
+
+    func testParametricMapAsAVolumeInTheOrderOfItsPositions() throws {
+        // Frames given out of order: 0 at z = 6, 1 at z = 0, 2 at z = 3.
+        let map = try parametricMap(zs: [6, 0, 3])
+        XCTAssertEqual(map.frameOfReferenceUID, "1.2.3.4")
+        XCTAssertEqual(map.geometry(frame: 2)?.plane.position, [0, 0, 3])
+        let volume = try map.volume()
+        XCTAssertEqual([volume.columns, volume.rows, volume.depth], [2, 2, 3])
+        XCTAssertEqual(volume.sliceSpacing, 3, accuracy: 1e-9)
+        // Real-world values, slope applied: z = 0 is frame 1 (5), z = 3 frame 2 (10), z = 6 frame 0 (0).
+        XCTAssertEqual((0..<3).map { volume.value(column: 0, row: 0, slice: $0) }, [5, 10, 0])
+        XCTAssertEqual(try XCTUnwrap(volume.value(at: [1, 1, 1.5])), 7.5, accuracy: 1e-5)
+        // One frame: a volume of one slice, read on its plane only.
+        let single = try parametricMap(zs: [4]).volume()
+        XCTAssertEqual(single.depth, 1)
+        XCTAssertEqual(single.value(at: [2, 2, 4]), 0)
+        XCTAssertNil(single.value(at: [2, 2, 5]))
+        // Two frames at one position are not a stack.
+        XCTAssertThrowsError(try parametricMap(zs: [0, 0, 3]).volume()) { XCTAssertTrue($0 is DICOMVolume.Refusal) }
+    }
+
     func testParametricMap() throws {
         let builder = DICOMDataSetBuilder()
         builder.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.30")
