@@ -125,7 +125,7 @@ final class DcmSwiftRTTests: XCTestCase {
     }
 
     /// A grid of 2 × 3 voxels of 2 mm (rows of 2 mm too) on 2 frames 4 mm apart, from (10, 20, 30).
-    private func doseGrid(offsets: String, orientation: String = "1\\0\\0\\0\\1\\0") throws -> DICOMRTDoseGrid {
+    private func doseGrid(offsets: String, orientation: String = "1\\0\\0\\0\\1\\0", frames: Int = 2) throws -> DICOMRTDoseGrid {
         let builder = Builder()
         builder.element("SOPClassUID", "1.2.840.10008.5.1.4.1.1.481.2")
         builder.element("DoseUnits", "GY")
@@ -134,7 +134,7 @@ final class DcmSwiftRTTests: XCTestCase {
         builder.element("PhotometricInterpretation", "MONOCHROME2")
         builder.element("Rows", Data([2, 0]), vr: .US)
         builder.element("Columns", Data([3, 0]), vr: .US)
-        builder.element("NumberOfFrames", "2")
+        builder.element("NumberOfFrames", String(frames))
         builder.element("BitsAllocated", Data([16, 0]), vr: .US)
         builder.element("BitsStored", Data([16, 0]), vr: .US)
         builder.element("HighBit", Data([15, 0]), vr: .US)
@@ -144,7 +144,8 @@ final class DcmSwiftRTTests: XCTestCase {
         builder.element("PixelSpacing", "2\\2")
         builder.element("GridFrameOffsetVector", offsets)
         // Frame 0: 0 2 4 / 6 8 10; frame 1: the same plus 20.
-        let values: [UInt16] = [0, 4, 8, 12, 16, 20, 40, 44, 48, 52, 56, 60]
+        // A third frame, when asked: the same plus 60.
+        let values: [UInt16] = (0..<frames).flatMap { frame in [0, 4, 8, 12, 16, 20].map { UInt16($0 + [0, 40, 120][frame]) } }
         builder.element("PixelData", values.withUnsafeBufferPointer { Data(buffer: $0) }, vr: .OW)
         return try XCTUnwrap(DICOMRTDose(dataSet: builder.dataSet)).grid()
     }
@@ -166,6 +167,34 @@ final class DcmSwiftRTTests: XCTestCase {
         let statistics = grid.statistics(in: region)
         XCTAssertEqual(statistics.mean, 13, accuracy: 1e-6)
         XCTAssertEqual([statistics.minimum, statistics.maximum], [2, 24])
+    }
+
+    func testTheDoseGridAsAVolume() throws {
+        // Two frames 4 mm apart: the volume has their values, in their place.
+        let grid = try doseGrid(offsets: "0\\4")
+        let volume = try XCTUnwrap(grid.volume())
+        XCTAssertEqual([volume.columns, volume.rows, volume.depth], [3, 2, 2])
+        XCTAssertEqual(volume.sliceSpacing, 4)
+        XCTAssertEqual(volume.first.plane.position, [10, 20, 30])
+        XCTAssertEqual(volume.values, grid.values.map { Float($0) })
+        for point in [[10.0, 20, 30], [14, 22, 30], [12, 20, 34], [11, 21, 32]] {
+            XCTAssertEqual(Double(try XCTUnwrap(volume.value(at: point))), try XCTUnwrap(grid.dose(at: point)), accuracy: 1e-5)
+        }
+        // Offsets that go down: the frames in the order of the normal, the first of the volume the lowest.
+        let descending = try XCTUnwrap(try doseGrid(offsets: "0\\-4").volume())
+        XCTAssertEqual(descending.first.plane.position, [10, 20, 26])
+        XCTAssertEqual(Array(descending.values.prefix(6)), [20, 22, 24, 26, 28, 30])
+        XCTAssertEqual(Array(descending.values.suffix(6)), [0, 2, 4, 6, 8, 10])
+        // Frames at 0, 2 and 8 mm: slices every 2 mm, the dose interpolated between the last two.
+        let uneven = try doseGrid(offsets: "0\\2\\8", frames: 3)
+        let resampled = try XCTUnwrap(uneven.volume())
+        XCTAssertEqual([resampled.depth, Int(resampled.sliceSpacing)], [5, 2])
+        // The first voxel: 0, 20, then from 20 to 60 by thirds.
+        let firsts = (0..<5).map { Double(resampled.values[$0 * 6]) }
+        for (found, expected) in zip(firsts, [0, 20, 20 + 40.0 / 3, 20 + 80.0 / 3, 60]) { XCTAssertEqual(found, expected, accuracy: 1e-4) }
+        XCTAssertEqual(Double(try XCTUnwrap(resampled.value(at: [10, 20, 35]))), try XCTUnwrap(uneven.dose(at: [10, 20, 35])), accuracy: 1e-4)
+        // One frame is no volume.
+        XCTAssertNil(try doseGrid(offsets: "0", frames: 1).volume())
     }
 
     func testDoseGridIsSampledInThePatient() throws {

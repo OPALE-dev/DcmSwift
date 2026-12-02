@@ -476,6 +476,44 @@ public struct DICOMRTDoseGrid: Sendable {
 
     /// The highest dose of the grid.
     public var maximum: Double { values.max() ?? 0 }
+
+    /// The grid as a volume: its frames in the order of their distances
+    /// along its normal (Grid Frame Offset Vector, C.8.8.3.2), the first at
+    /// the lowest, and evenly apart by the smallest gap between two of
+    /// them. Between frames further apart than that, the dose is
+    /// interpolated linearly, as `dose(at:)` does.
+    ///
+    /// - Returns: nil for a grid of one frame, for frames at one distance,
+    ///   or for more than 2048 slices.
+    public func volume() -> DICOMVolume? {
+        let plane = columns * rows
+        guard frames > 1, plane > 0, values.count == plane * frames, frameDistances.count == frames,
+              position.count == 3, normal.count == 3 else { return nil }
+        let order = frameDistances.indices.sorted { frameDistances[$0] < frameDistances[$1] }
+        let distances = order.map { frameDistances[$0] }
+        let gaps = zip(distances.dropFirst(), distances).map { $0 - $1 }.filter { $0 > 1e-6 }
+        guard let spacing = gaps.min(), let first = distances.first, let last = distances.last else { return nil }
+        let depth = Int(((last - first) / spacing).rounded()) + 1
+        guard depth > 1, depth <= 2048,
+              let origin = DICOMImagePlane(position: (0..<3).map { position[$0] + normal[$0] * first },
+                                           orientation: rowDirection + columnDirection),
+              let geometry = DICOMImageGeometry(plane: origin, columns: columns, rows: rows, rowSpacing: rowSpacing,
+                                                columnSpacing: columnSpacing)
+        else { return nil }
+        var out = [Float](repeating: 0, count: plane * depth)
+        var below = 0
+        for slice in 0..<depth {
+            let at = min(first + Double(slice) * spacing, last)
+            while below + 2 < distances.count, distances[below + 1] <= at { below += 1 }
+            let span = distances[below + 1] - distances[below]
+            let weight = span > 1e-9 ? min(max((at - distances[below]) / span, 0), 1) : 0
+            let lower = order[below] * plane, upper = order[below + 1] * plane, base = slice * plane
+            for index in 0..<plane {
+                out[base + index] = Float(values[lower + index] * (1 - weight) + values[upper + index] * weight)
+            }
+        }
+        return DICOMVolume(first: geometry, depth: depth, sliceSpacing: spacing, values: out)
+    }
 }
 
 /// An RT Plan (PS3.3 A.20): prescription, fractions, and beams.
