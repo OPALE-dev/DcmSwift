@@ -1,8 +1,9 @@
 import Foundation
 
 /// A Measurement Report, PS3.16 TID 1500, with Measurement Groups of TID
-/// 1501 (measurements not tied to a region): the report most quantitative
-/// imaging results use.
+/// 1501 (measurements, each inferred from coordinates on an image when
+/// the group has some) and of TID 1410 (measurements of a planar region
+/// of an image): the report most quantitative imaging results use.
 public struct DICOMMeasurementReport: Sendable {
     /// A measurement of TID 300: a concept, a value, and UCUM units.
     public struct Measurement: Sendable {
@@ -17,8 +18,31 @@ public struct DICOMMeasurementReport: Sendable {
         }
     }
 
-    /// A Measurement Group of TID 1501.
+    /// Where a group was measured: coordinates on an image (PS3.3 C.18.6).
+    public struct Region: Sendable, Equatable {
+        /// Graphic Type: POINT, MULTIPOINT, POLYLINE, CIRCLE, or ELLIPSE.
+        public var graphicType: String
+        /// Graphic Data: column and row of each point, in pixels from the
+        /// top left corner of the image, the center of the first pixel at (0.5, 0.5).
+        public var points: [Double]
+        public var image: DICOMSRReference
+        /// A closed region the measurements are of (TID 1410, Image
+        /// Region); else coordinates each measurement is inferred from
+        /// (TID 1501 and TID 320), such as the ends of a length.
+        public var isROI: Bool
+
+        public init(graphicType: String, points: [Double], image: DICOMSRReference, isROI: Bool) {
+            self.graphicType = graphicType
+            self.points = points
+            self.image = image
+            self.isROI = isROI
+        }
+    }
+
+    /// A Measurement Group of TID 1501, or of TID 1410 when it has a region.
     public struct Group: Sendable {
+        /// The coordinates the group was measured at, on an image.
+        public var region: Region?
         /// Tracking Identifier (112039, DCM), human readable.
         public var trackingIdentifier: String
         /// Tracking Unique Identifier (112040, DCM).
@@ -71,6 +95,21 @@ public struct DICOMMeasurementReport: Sendable {
     static let trackingUIDConcept = DICOMCode("112040", scheme: "DCM", meaning: "Tracking Unique Identifier")
     static let findingConcept = DICOMCode("121071", scheme: "DCM", meaning: "Finding")
     static let findingSiteConcept = DICOMCode("363698007", scheme: "SCT", meaning: "Finding Site")
+    static let imageRegion = DICOMCode("111030", scheme: "DCM", meaning: "Image Region")
+    static let path = DICOMCode("121055", scheme: "DCM", meaning: "Path")
+
+    private static func coordinates(_ region: Region, relationship: String, concept: DICOMCode) -> DICOMSRContentItem {
+        DICOMSRContentItem(relationship, concept, .spatialCoordinates(graphicType: region.graphicType, points: region.points),
+                           children: [DICOMSRContentItem("SELECTED FROM", nil, .image(region.image))])
+    }
+
+    private static func region(of item: DICOMSRContentItem, isROI: Bool) -> Region? {
+        guard case .spatialCoordinates(let type, let points) = item.value else { return nil }
+        for child in item.children {
+            if case .image(let reference) = child.value { return Region(graphicType: type, points: points, image: reference, isROI: isROI) }
+        }
+        return nil
+    }
 
     /// The SR document of the report.
     public func document() -> DICOMStructuredReport {
@@ -92,6 +131,9 @@ public struct DICOMMeasurementReport: Sendable {
                 DICOMSRContentItem("HAS OBS CONTEXT", Self.trackingIdentifierConcept, .text(group.trackingIdentifier)),
                 DICOMSRContentItem("HAS OBS CONTEXT", Self.trackingUIDConcept, .uidReference(group.trackingUID)),
             ]
+            if let region = group.region, region.isROI {
+                items.append(Self.coordinates(region, relationship: "CONTAINS", concept: Self.imageRegion))
+            }
             if let finding = group.finding {
                 items.append(DICOMSRContentItem("CONTAINS", Self.findingConcept, .code(finding)))
             }
@@ -99,7 +141,8 @@ public struct DICOMMeasurementReport: Sendable {
                 items.append(DICOMSRContentItem("HAS CONCEPT MOD", Self.findingSiteConcept, .code(site)))
             }
             items += group.measurements.map {
-                DICOMSRContentItem("CONTAINS", $0.concept, .number($0.value, units: $0.units, qualifier: nil))
+                DICOMSRContentItem("CONTAINS", $0.concept, .number($0.value, units: $0.units, qualifier: nil),
+                                   children: group.region.flatMap { $0.isROI ? nil : [Self.coordinates($0, relationship: "INFERRED FROM", concept: Self.path)] } ?? [])
             }
             return DICOMSRContentItem("CONTAINS", Self.measurementGroup, .container(continuity: "SEPARATE"), children: items)
         }))
@@ -136,9 +179,14 @@ public struct DICOMMeasurementReport: Sendable {
                 guard let concept = item.conceptName, case .number(let value?, let units?, _) = item.value else { return nil }
                 return Measurement(concept: concept, value: value, units: units)
             }
-            return Group(trackingIdentifier: identifier, trackingUID: uid,
-                         finding: code(group.children(named: Self.findingConcept).first),
-                         findingSite: code(group.children(named: Self.findingSiteConcept).first), measurements: measurements)
+            var made = Group(trackingIdentifier: identifier, trackingUID: uid,
+                             finding: code(group.children(named: Self.findingConcept).first),
+                             findingSite: code(group.children(named: Self.findingSiteConcept).first), measurements: measurements)
+            // The region of the group, else the coordinates its first measurement is inferred from.
+            made.region = group.children(named: Self.imageRegion).lazy.compactMap { Self.region(of: $0, isROI: true) }.first
+                ?? group.children.lazy.filter { if case .number = $0.value { return true } else { return false } }
+                    .flatMap(\.children).compactMap { Self.region(of: $0, isROI: false) }.first
+            return made
         }
     }
 }

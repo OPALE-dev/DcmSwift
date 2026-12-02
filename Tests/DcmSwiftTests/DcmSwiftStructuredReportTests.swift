@@ -36,6 +36,36 @@ final class DcmSwiftStructuredReportTests: XCTestCase {
         XCTAssertEqual(read.groups.first?.measurements.first?.units.value, "cm3")
     }
 
+    func testMeasurementsWithTheirCoordinatesOnAnImage() throws {
+        let image = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        let reference = DICOMSRReference(sopClassUID: DcmSwiftIODValidationTests.secondaryCapture,
+                                         sopInstanceUID: "1.2.826.0.1.3680043.10.1.1", frames: [3])
+        let mm = DICOMCode("mm", scheme: "UCUM", meaning: "mm"), mm2 = DICOMCode("mm2", scheme: "UCUM", meaning: "mm2")
+        let length = DICOMCode("410668003", scheme: "SCT", meaning: "Length"), area = DICOMCode("42798000", scheme: "SCT", meaning: "Area")
+        var line = DICOMMeasurementReport.Group(trackingIdentifier: "Segment 1", measurements: [.init(concept: length, value: 12.5, units: mm)])
+        line.region = .init(graphicType: "POLYLINE", points: [10.5, 20.5, 30.5, 20.5], image: reference, isROI: false)
+        var ellipse = DICOMMeasurementReport.Group(trackingIdentifier: "Ellipse 2", measurements: [.init(concept: area, value: 78.5, units: mm2)])
+        ellipse.region = .init(graphicType: "ELLIPSE", points: [10, 15, 20, 15, 15, 12, 15, 18], image: reference, isROI: true)
+        let plain = DICOMMeasurementReport.Group(trackingIdentifier: "No place", measurements: [.init(concept: volume, value: 1, units: cm3)])
+        let report = DICOMMeasurementReport(procedure: DICOMCode("77477000", scheme: "SCT", meaning: "CT"), observerName: "Doe^John",
+                                            images: [reference], groups: [line, ellipse, plain])
+        let dataSet = report.document().dataSet(context: image)
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+
+        let document = try XCTUnwrap(DICOMStructuredReport(dataSet: dataSet))
+        let read = try XCTUnwrap(DICOMMeasurementReport(document: document))
+        XCTAssertEqual(read.groups.map(\.region), [line.region, ellipse.region, nil])
+        XCTAssertEqual(read.groups.map { $0.measurements.first?.value }, [12.5, 78.5, 1])
+        // A length is inferred from its path; a region is of the group, selected from its image.
+        let groups = try XCTUnwrap(document.root.children.last).children
+        let number = try XCTUnwrap(groups[0].children.last)
+        XCTAssertEqual(number.children.map(\.relationship), ["INFERRED FROM"])
+        XCTAssertEqual(number.children.first?.children.map(\.relationship), ["SELECTED FROM"])
+        XCTAssertEqual(groups[1].children.first { $0.conceptName?.value == "111030" }?.relationship, "CONTAINS")
+        XCTAssertTrue(try XCTUnwrap(groups[1].children.last).children.isEmpty)
+    }
+
     func testEveryValueTypeRoundTrips() throws {
         let concept = DICOMCode("121071", scheme: "DCM", meaning: "Finding")
         let image = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUID: "1.2.3", frames: [2])
