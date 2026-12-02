@@ -66,6 +66,27 @@ final class DcmSwiftSliceOrderTests: XCTestCase {
         XCTAssertEqual(largest, 5.0, accuracy: 1e-3)
     }
 
+    /// Positions written to a hundredth of a millimeter: gaps of 3.27 and 3.29 mm, no slice off its place.
+    func testGapsThatAlternateByRoundingAreARegularStack() {
+        func axial(_ z: Double, _ index: Int) -> DICOMSliceOrder.Slice {
+            .init(plane: DICOMImagePlane(position: [0, 0, z], orientation: [1, 0, 0, 0, 1, 0]), instanceNumber: index, sopInstanceUID: "1.\(index)")
+        }
+        let rounded = (0..<60).map { axial((Double($0) * 3.2785 * 100).rounded() / 100 + ($0 % 2 == 0 ? 0 : 0.005), $0) }
+        let order = DICOMSliceOrder(rounded)
+        let gaps = zip(order.locations ?? [], (order.locations ?? []).dropFirst()).map { $1 - $0 }
+        XCTAssertGreaterThan((gaps.max() ?? 0) - (gaps.min() ?? 0), 0.01)
+        XCTAssertEqual(order.issues, [])
+        XCTAssertEqual(order.spacing ?? 0, 3.28, accuracy: 0.02)
+        // A stack that drifts is not: every gap a little larger than the one before.
+        let drifting = (0..<60).map { axial(Double($0) * 3.27 + Double($0 * $0) * 0.002, $0) }
+        guard case .irregularSpacing? = DICOMSliceOrder(drifting).issues.last else { return XCTFail("drift") }
+        // Nor a stack with a slice missing.
+        let missing = [0, 1, 2, 4, 5].map { axial(Double($0) * 3.27, $0) }
+        guard case .irregularSpacing(let smallest, let largest)? = DICOMSliceOrder(missing).issues.last else { return XCTFail("missing") }
+        XCTAssertEqual(smallest, 3.27, accuracy: 1e-9)
+        XCTAssertEqual(largest, 6.54, accuracy: 1e-9)
+    }
+
     func testMixedOrientationsFallBackOnInstanceNumbers() {
         let axial = [1.0, 0, 0, 0, 1, 0]
         let slices = [slice(positions[0], number: 3, uid: "1.1"), slice(positions[1], axial, number: 1, uid: "1.2"),

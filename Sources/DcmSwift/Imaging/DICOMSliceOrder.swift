@@ -140,7 +140,11 @@ public struct DICOMSliceOrder: Sendable, Equatable {
     ///
     /// - Parameter slices: the slices of a series, in any order.
     /// - Parameter tolerance: the gap difference, in millimeters, from
-    ///   which spacing is irregular; positions closer than it are the same.
+    ///   which spacing may be irregular; positions closer than it are the
+    ///   same. Gaps that differ more are irregular only when a slice lies
+    ///   farther from where an even spacing puts it than this tolerance and
+    ///   than a hundredth of that spacing: positions written rounded give
+    ///   gaps that alternate, not a stack that drifts.
     public init(_ slices: [Slice], tolerance: Double = 0.01) {
         var issues: [Issue] = []
         let missingPlanes = slices.filter { $0.plane == nil }.count
@@ -174,7 +178,18 @@ public struct DICOMSliceOrder: Sendable, Equatable {
             let distinct = gaps.filter { $0 > tolerance }.sorted()
             let spacing = distinct.isEmpty ? nil : distinct[distinct.count / 2]
             if let smallest = distinct.first, let largest = distinct.last, largest - smallest > tolerance {
-                issues.append(.irregularSpacing(smallest: smallest, largest: largest))
+                // Gaps that differ may be positions written rounded: the stack is regular while every
+                // slice lies where an even spacing puts it, within a hundredth of that spacing.
+                let steps = gaps.filter { $0 > tolerance }
+                let mean = steps.reduce(0, +) / Double(steps.count)
+                var place = 0.0, drift = 0.0
+                for (index, step) in steps.enumerated() {
+                    place += step
+                    drift = max(drift, abs(place - Double(index + 1) * mean))
+                }
+                if drift > max(tolerance, mean / 100) {
+                    issues.append(.irregularSpacing(smallest: smallest, largest: largest))
+                }
             }
             self.order = order
             self.criterion = .position
