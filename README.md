@@ -186,6 +186,7 @@ collection are readable (`frameFragments`, `frame(ofFragment:)`).
 | Image geometry | Position in the patient of each pixel and back, reference lines between images of a Frame of Reference, patient directions of the edges |
 | Volumes | A regular stack as one volume, its sections along the slices, rows and columns (orthogonal MPR), irregular stacks refused with their reason |
 | Pixel aspect | The shape of a pixel for display: a calibration of the whole image, else Pixel Aspect Ratio, else square |
+| Overlay planes | The Overlay Planes of an image (groups 6000 to 601E): packed in Overlay Data, several frames, or in the unused bits of the Pixel Data; a plane that does not hold together is read as far as it goes |
 | Codestream structure | Markers of a JPEG 2000, JPEG or JPEG-LS frame with their offsets and parameters, tiles and tile-parts, deviations described |
 | Export | 8-bit PNG, quality-controlled JPEG, uncompressed TIFF, and PGM/PPM on every platform |
 
