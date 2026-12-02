@@ -343,4 +343,76 @@ public struct DICOMVolume: Sendable {
         else { return nil }
         return (Int(column), Int(row), Int(slice))
     }
+
+    /// The place of a point of the patient among the voxels, in columns,
+    /// rows and slices, not rounded.
+    private func place(of point: [Double]) -> (column: Double, row: Double, slice: Double) {
+        let (pixel, distance) = first.pixelPosition(of: point)
+        return (pixel.column, pixel.row, distance / sliceSpacing)
+    }
+
+    /// The value at a point of the patient, interpolated between the eight
+    /// voxels around it (trilinear); nil outside the centers of the outer
+    /// voxels.
+    ///
+    /// - Parameter point: x, y and z in the patient, in millimeters.
+    public func value(at point: [Double]) -> Float? {
+        let place = place(of: point)
+        let value = values.withUnsafeBufferPointer { interpolated($0, place.column, place.row, place.slice) }
+        return value.isNaN ? nil : value
+    }
+
+    /// The values at the centers of the pixels of any image plane, every
+    /// `step` pixels along its rows and its columns, row by row: each
+    /// interpolated between the eight voxels around it (trilinear), nan
+    /// outside the volume. The plane need not be parallel to the slices
+    /// nor share their spacing: a volume of one series is drawn this way
+    /// over the images of another of the same Frame of Reference (PS3.3
+    /// C.7.4.1), which the caller checks.
+    ///
+    /// - Parameter geometry: the plane sampled.
+    /// - Parameter step: one pixel sampled every so many, at least 1.
+    public func values(on geometry: DICOMImageGeometry, step: Int = 1) -> (values: [Float], columns: Int, rows: Int) {
+        let step = max(1, step)
+        let outColumns = (geometry.columns + step - 1) / step, outRows = (geometry.rows + step - 1) / step
+        var out = [Float](repeating: .nan, count: outColumns * outRows)
+        // The place among the voxels moves linearly across the plane.
+        let origin = place(of: geometry.patientPosition(of: .init(column: 0, row: 0)))
+        let right = place(of: geometry.patientPosition(of: .init(column: Double(step), row: 0)))
+        let down = place(of: geometry.patientPosition(of: .init(column: 0, row: Double(step))))
+        let perColumn = (right.column - origin.column, right.row - origin.row, right.slice - origin.slice)
+        let perRow = (down.column - origin.column, down.row - origin.row, down.slice - origin.slice)
+        values.withUnsafeBufferPointer { voxels in
+            out.withUnsafeMutableBufferPointer { out in
+                for row in 0..<outRows {
+                    let y = Double(row)
+                    for column in 0..<outColumns {
+                        let x = Double(column)
+                        out[row * outColumns + column] = interpolated(voxels, origin.column + perColumn.0 * x + perRow.0 * y,
+                                                                      origin.row + perColumn.1 * x + perRow.1 * y,
+                                                                      origin.slice + perColumn.2 * x + perRow.2 * y)
+                    }
+                }
+            }
+        }
+        return (out, outColumns, outRows)
+    }
+
+    /// The value at a place among the voxels; nan outside.
+    @inline(__always)
+    private func interpolated(_ voxels: UnsafeBufferPointer<Float>, _ c: Double, _ r: Double, _ s: Double) -> Float {
+        let tolerance = 1e-6
+        guard c >= -tolerance, r >= -tolerance, s >= -tolerance, c <= Double(columns - 1) + tolerance,
+              r <= Double(rows - 1) + tolerance, s <= Double(depth - 1) + tolerance else { return .nan }
+        let c = min(max(c, 0), Double(columns - 1)), r = min(max(r, 0), Double(rows - 1)), s = min(max(s, 0), Double(depth - 1))
+        let c0 = Int(c), r0 = Int(r), s0 = Int(s)
+        let c1 = min(c0 + 1, columns - 1), r1 = min(r0 + 1, rows - 1), s1 = min(s0 + 1, depth - 1)
+        let fc = Float(c - Double(c0)), fr = Float(r - Double(r0)), fs = Float(s - Double(s0))
+        func plane(_ slice: Int) -> Float {
+            let top = voxels[(slice * rows + r0) * columns + c0] * (1 - fc) + voxels[(slice * rows + r0) * columns + c1] * fc
+            let bottom = voxels[(slice * rows + r1) * columns + c0] * (1 - fc) + voxels[(slice * rows + r1) * columns + c1] * fc
+            return top * (1 - fr) + bottom * fr
+        }
+        return fs > 0 ? plane(s0) * (1 - fs) + plane(s1) * fs : plane(s0)
+    }
 }

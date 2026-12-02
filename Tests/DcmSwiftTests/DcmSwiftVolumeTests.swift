@@ -47,6 +47,39 @@ final class DcmSwiftVolumeTests: XCTestCase {
         Float(10000 * voxel.slice + 100 * voxel.row + voxel.column)
     }
 
+    func testValuesOnAnyPlaneAreInterpolatedBetweenTheVoxelsAround() throws {
+        let volume = try volume([0, 3, 6, 9])
+        // The voxels give their place: a value interpolated is the place itself.
+        func value(_ c: Double, _ r: Double, _ s: Double) -> Float { Float(10000 * s + 100 * r + c) }
+        XCTAssertEqual(try XCTUnwrap(volume.value(at: [-3, -4, 0])), 0)
+        // Column 2.5 (x = −0.5), row 1.25 (y = −1.5), slice 1.5 (z = 4.5).
+        XCTAssertEqual(try XCTUnwrap(volume.value(at: [-0.5, -1.5, 4.5])), value(2.5, 1.25, 1.5), accuracy: 0.01)
+        XCTAssertNil(volume.value(at: [-3.5, -4, 0]))
+        XCTAssertNil(volume.value(at: [-3, -4, 9.5]))
+        // A plane of another series: finer, shifted, and sagittal across the slices.
+        let plane = try XCTUnwrap(DICOMImagePlane(position: [-1, -3, 1], orientation: [0, 1, 0, 0, 0, 1]))
+        let other = try XCTUnwrap(DICOMImageGeometry(plane: plane, columns: 9, rows: 7, rowSpacing: 1.5, columnSpacing: 0.5,
+                                                     frameOfReferenceUID: "1.2.3"))
+        for step in [1, 2] {
+            let sampled = volume.values(on: other, step: step)
+            XCTAssertEqual([sampled.columns, sampled.rows], step == 1 ? [9, 7] : [5, 4])
+            for row in 0..<sampled.rows {
+                for column in 0..<sampled.columns {
+                    let point = other.patientPosition(of: .init(column: Double(column * step), row: Double(row * step)))
+                    let got = sampled.values[row * sampled.columns + column]
+                    // x = −1 is column 2; y from −3, rows 2 mm apart from −4; z from 1, slices 3 mm apart.
+                    let c = point[0] + 3, r = (point[1] + 4) / 2, s = point[2] / 3
+                    if c <= 6, r <= 4, s <= 3 {
+                        XCTAssertEqual(got, value(c, r, s), accuracy: 0.02, "\(column), \(row)")
+                        XCTAssertEqual(try XCTUnwrap(volume.value(at: point)), got, accuracy: 0.02)
+                    } else {
+                        XCTAssertTrue(got.isNaN, "\(column), \(row)")
+                    }
+                }
+            }
+        }
+    }
+
     func testSectionsAlongEachAxisAreTheVoxelsTheyCross() throws {
         // Given out of order: the volume follows the position, 3 mm apart.
         let volume = try volume([6, 0, 9, 3])
