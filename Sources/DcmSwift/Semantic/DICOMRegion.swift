@@ -214,12 +214,14 @@ extension DICOMRTStructureSet.ROI {
                     high = (max(high.column, pixel.column), max(high.row, pixel.row))
                 }
             }
-            let columns = max(0, Int(low.column.rounded(.down)))...min(geometry.columns - 1, Int(high.column.rounded(.up)))
-            let rows = max(0, Int(low.row.rounded(.down)))...min(geometry.rows - 1, Int(high.row.rounded(.up)))
-            guard columns.lowerBound <= columns.upperBound, rows.lowerBound <= rows.upperBound else { continue }
+            // Contours beside the grid hold none of its pixels.
+            guard [low.column, low.row, high.column, high.row].allSatisfy(\.isFinite) else { continue }
+            let firstColumn = Int(max(0, low.column.rounded(.down))), lastColumn = Int(min(Double(geometry.columns - 1), high.column.rounded(.up)))
+            let firstRow = Int(max(0, low.row.rounded(.down))), lastRow = Int(min(Double(geometry.rows - 1), high.row.rounded(.up)))
+            guard firstColumn <= lastColumn, firstRow <= lastRow else { continue }
             var pixels: [Int] = []
-            for row in rows {
-                for column in columns {
+            for row in firstRow...lastRow {
+                for column in firstColumn...lastColumn {
                     let point = geometry.patientPosition(of: .init(column: Double(column), row: Double(row)))
                     var inside = false
                     for shape in shapes where shape.contains(x: point[0], y: point[1]) { inside.toggle() }

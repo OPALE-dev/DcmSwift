@@ -63,6 +63,13 @@ final class DcmSwiftRegionTests: XCTestCase {
         let sparse = roi([0, 4].map { square(9.5, 29.5, z: $0) })
         XCTAssertEqual(try sparse.region(on: try self.volume(depth: 6)).planes.map { $0.geometry.plane.position[2] }, [0, 2, 4, 6])
 
+        // Contours beside the grid, on any side, or far beyond it: no voxel, and no fault.
+        for (low, high) in [(100.0, 120.0), (-50.0, -20.0), (1e12, 2e12)] {
+            XCTAssertEqual(try roi([0, 2, 4].map { square(low, high, z: $0) }).region(on: volume).voxelCount, 0)
+        }
+        // Contours across the edge of the grid: the voxels inside both.
+        XCTAssertEqual(try roi([square(29.5, 80, z: 0)]).region(on: volume).voxelCount, 100)
+
         // One plane of contours on a thicker grid: the slices within half the thickness of the grid.
         XCTAssertEqual(try roi([square(9.5, 29.5, z: 2)]).region(on: volume).planes.map { $0.geometry.plane.position[2] }, [2])
     }
