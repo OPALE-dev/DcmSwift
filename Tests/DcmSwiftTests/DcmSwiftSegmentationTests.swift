@@ -31,7 +31,8 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         let dataSet = try DICOMSegmentation.binary(
             sources: images,
             segments: [.init(label: "cross", category: DICOMCode("85756007", scheme: "SCT", meaning: "Tissue"),
-                             type: DICOMCode("10200004", scheme: "SCT", meaning: "Liver")),
+                             type: DICOMCode("10200004", scheme: "SCT", meaning: "Liver"),
+                             displayColor: DICOMCIELab(red: 1, green: 0.35, blue: 0.3)),
                        .init(label: "corner", category: DICOMCode("85756007", scheme: "SCT", meaning: "Tissue"),
                              type: DICOMCode("64033007", scheme: "SCT", meaning: "Kidney"))],
             masks: [[cross, nil, cross], [nil, corner, nil]])
@@ -42,6 +43,12 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         XCTAssertEqual(segmentation.type, .binary)
         XCTAssertEqual(segmentation.segments.map(\.label), ["cross", "corner"])
         XCTAssertEqual(segmentation.segments.last?.type?.meaning, "Kidney")
+        // The color given is the Recommended Display CIELab Value of its segment; none is written without one.
+        let color = try XCTUnwrap(segmentation.segments.first?.displayCIELab).sRGB
+        XCTAssertEqual(color.red, 1, accuracy: 0.002)
+        XCTAssertEqual(color.green, 0.35, accuracy: 0.002)
+        XCTAssertEqual(color.blue, 0.3, accuracy: 0.002)
+        XCTAssertNil(segmentation.segments.last?.displayColor)
         XCTAssertEqual(segmentation.frames.map(\.segmentNumber), [1, 1, 2])
         XCTAssertEqual(segmentation.frames.map { $0.sourceImages.first?.sopInstanceUID },
                        ["1.2.826.0.1.3680043.10.2.1", "1.2.826.0.1.3680043.10.2.3", "1.2.826.0.1.3680043.10.2.2"])
@@ -55,6 +62,32 @@ final class DcmSwiftSegmentationTests: XCTestCase {
             sources: images, segments: [.init(label: "x", category: DICOMCode("1", scheme: "99", meaning: "x"),
                                               type: DICOMCode("1", scheme: "99", meaning: "x"))],
             masks: [[nil, nil, nil]]), "every mask absent")
+    }
+
+    func testSRGBToCIELabAndBack() {
+        // White and black, and the red primary of sRGB under D50 (L* 54.29, a* 80.81, b* 69.89).
+        XCTAssertEqual(DICOMCIELab(red: 1, green: 1, blue: 1).l, 100, accuracy: 0.01)
+        XCTAssertEqual(DICOMCIELab(red: 1, green: 1, blue: 1).a, 0, accuracy: 0.05)
+        XCTAssertEqual(DICOMCIELab(red: 0, green: 0, blue: 0).l, 0, accuracy: 0.01)
+        let red = DICOMCIELab(red: 1, green: 0, blue: 0)
+        XCTAssertEqual(red.l, 54.29, accuracy: 0.05)
+        XCTAssertEqual(red.a, 80.81, accuracy: 0.1)
+        XCTAssertEqual(red.b, 69.89, accuracy: 0.1)
+        for (r, g, b) in [(0.2, 0.8, 0.4), (0.9, 0.1, 0.6), (0.5, 0.5, 0.5), (0.05, 0.3, 1)] {
+            let back = DICOMCIELab(scaled: DICOMCIELab(red: r, green: g, blue: b).scaled)!.sRGB
+            XCTAssertEqual(back.red, r, accuracy: 0.002)
+            XCTAssertEqual(back.green, g, accuracy: 0.002)
+            XCTAssertEqual(back.blue, b, accuracy: 0.002)
+        }
+    }
+
+    func testTheCommonSegmentProperties() {
+        XCTAssertEqual(Set(DICOMSegmentProperty.common.map(\.id)).count, DICOMSegmentProperty.common.count)
+        XCTAssertEqual(DICOMSegmentProperty.common.first, .tissue)
+        let lesion = DICOMSegmentProperty.common.first { $0.id == "lesion" }
+        XCTAssertEqual(lesion?.category.value, "49755003")
+        XCTAssertEqual(DICOMSegmentProperty.common(category: lesion?.category, type: lesion?.type)?.id, "lesion")
+        XCTAssertNil(DICOMSegmentProperty.common(category: lesion?.category, type: DICOMCode("10200004", scheme: "SCT", meaning: "Liver")))
     }
 
     func testCIELabToSRGB() throws {

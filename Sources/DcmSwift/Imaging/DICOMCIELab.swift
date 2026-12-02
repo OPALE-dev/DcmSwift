@@ -23,6 +23,28 @@ public struct DICOMCIELab: Sendable, Equatable {
         self.b = b
     }
 
+    /// The CIELab color of an sRGB color, components from 0 to 1: the
+    /// sRGB transfer function and primaries (IEC 61966-2-1), XYZ adapted
+    /// from D65 to D50 by the Bradford transform, then CIELab under D50.
+    public init(red: Double, green: Double, blue: Double) {
+        func decode(_ value: Double) -> Double {
+            let clipped = min(1, max(0, value))
+            return clipped <= 0.04045 ? clipped / 12.92 : pow((clipped + 0.055) / 1.055, 2.4)
+        }
+        let r = decode(red), g = decode(green), b = decode(blue)
+        let x65 = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
+        let y65 = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+        let z65 = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
+        // Bradford D65 to D50.
+        let x = 1.0478112 * x65 + 0.0228866 * y65 - 0.0501270 * z65
+        let y = 0.0295424 * x65 + 0.9904844 * y65 - 0.0170491 * z65
+        let z = -0.0092345 * x65 + 0.0150436 * y65 + 0.7521316 * z65
+        let epsilon = 216.0 / 24389, kappa = 24389.0 / 27
+        func f(_ t: Double) -> Double { t > epsilon ? cbrt(t) : (kappa * t + 16) / 116 }
+        let fx = f(x / 0.9642), fy = f(y), fz = f(z / 0.8249)
+        self.init(l: min(100, max(0, 116 * fy - 16)), a: 500 * (fx - fy), b: 200 * (fy - fz))
+    }
+
     /// The scaled values to store.
     public var scaled: [Int] {
         [Int((l / 100 * 65535).rounded()), Int(((a + 128) / 255 * 65535).rounded()), Int(((b + 128) / 255 * 65535).rounded())]

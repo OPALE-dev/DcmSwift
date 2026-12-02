@@ -90,9 +90,12 @@ extension DICOMSegmentation {
         public var algorithmType: String
         /// Required unless the algorithm type is MANUAL.
         public var algorithmName: String?
+        /// Recommended Display CIELab Value (0062,000D); none is written when nil.
+        public var displayColor: DICOMCIELab?
 
         public init(label: String, category: DICOMCode, type: DICOMCode, algorithmType: String = "MANUAL",
-                    algorithmName: String? = nil) {
+                    algorithmName: String? = nil, displayColor: DICOMCIELab? = nil) {
+            self.displayColor = displayColor
             self.label = label
             self.category = category
             self.type = type
@@ -157,6 +160,10 @@ extension DICOMSegmentation {
                 if let name = segment.algorithmName { builder.set("SegmentAlgorithmName", name, in: item) }
                 builder.code("SegmentedPropertyCategoryCodeSequence", segment.category, in: item)
                 builder.code("SegmentedPropertyTypeCodeSequence", segment.type, in: item)
+                if let color = segment.displayColor {
+                    let values = color.scaled.map { UInt16(min(65535, max(0, $0))) }
+                    builder.set("RecommendedDisplayCIELabValue", Data(values.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }), vr: .US, in: item)
+                }
             }
         })
         // Image Pixel: one bit per pixel.
