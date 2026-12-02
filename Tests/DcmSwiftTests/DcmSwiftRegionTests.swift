@@ -103,6 +103,44 @@ final class DcmSwiftRegionTests: XCTestCase {
         XCTAssertNil(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 10, slices: 2...3))
     }
 
+    func testAMaskOfVoxelsCleaned() throws {
+        // A cube of 4 × 4 × 4 voxels in a grid of 10 × 10 × 8, away from its edges.
+        func mask(_ inside: (Int, Int, Int) -> Bool) throws -> DICOMVoxelMask {
+            try XCTUnwrap(DICOMVoxelMask(columns: 10, rows: 10, depth: 8, voxels: (0..<800).map { inside($0 % 10, $0 / 10 % 10, $0 / 100) }))
+        }
+        let cube = try mask { (3...6).contains($0) && (3...6).contains($1) && (2...5).contains($2) }
+        XCTAssertEqual(cube.count, 64)
+        XCTAssertEqual(cube.slices.keys.sorted(), [2, 3, 4, 5])
+        XCTAssertEqual(DICOMVoxelMask(columns: 10, rows: 10, depth: 8, slices: cube.slices), cube)
+        // Grown by a voxel on each face, not at the edges and corners: 64 + 6 × 16; shrunk back, the cube.
+        XCTAssertEqual(cube.dilated().count, 64 + 96)
+        XCTAssertEqual(cube.dilated().eroded(), cube)
+        // Shrunk: 2 × 2 × 2; grown back, the cube less its edges.
+        XCTAssertEqual(cube.eroded().count, 8)
+        XCTAssertEqual(cube.eroded().dilated().count, 8 + 24)
+        // A mask that fills its grid is not shrunk by its edges.
+        let whole = try mask { _, _, _ in true }
+        XCTAssertEqual(whole.eroded(), whole)
+        // A hole in a slice is filled; a notch open to the outside is not.
+        let holed = try mask { (3...6).contains($0) && (3...6).contains($1) && (2...5).contains($2) && !($0 == 4 && $1 == 4 && $2 == 3) && !($0 == 3 && $1 == 5 && $2 == 4) }
+        XCTAssertEqual(holed.count, 62)
+        XCTAssertEqual(holed.filled().count, 63)
+        XCTAssertFalse(holed.filled().voxels[(4 * 10 + 5) * 10 + 3])
+        // The largest part: the cube, without a voxel apart nor one that touches it by a corner only.
+        let scattered = try mask { ((3...6).contains($0) && (3...6).contains($1) && (2...5).contains($2)) || ($0 == 0 && $1 == 0 && $2 == 7) || ($0 == 7 && $1 == 7 && $2 == 6) }
+        XCTAssertEqual(scattered.count, 66)
+        XCTAssertEqual(scattered.largestComponent(), cube)
+        // Smoothed: the end of what sticks out by two voxels goes, a voxel missing inside comes back.
+        let rough = try mask { ((3...6).contains($0) && (3...6).contains($1) && (2...5).contains($2) && !($0 == 4 && $1 == 4 && $2 == 3)) || ($0 == 7 && $1 == 4 && $2 == 3) || ($0 == 8 && $1 == 4 && $2 == 3) }
+        let smooth = rough.smoothed()
+        XCTAssertTrue(smooth.voxels[(3 * 10 + 4) * 10 + 4])
+        XCTAssertFalse(smooth.voxels[(3 * 10 + 4) * 10 + 8])
+        // No mask of another size than its grid; an empty one stays empty.
+        XCTAssertNil(DICOMVoxelMask(columns: 10, rows: 10, depth: 8, voxels: [true]))
+        let empty = try mask { _, _, _ in false }
+        XCTAssertEqual(empty.dilated().count + empty.filled().count + empty.largestComponent().count + empty.smoothed().count, 0)
+    }
+
     func testAnROIFilledOnTheSlicesOfAVolume() throws {
         let volume = try volume()
         // A box from 9.5 to 29.5 mm on three planes: the voxels 10 to 29, 400 a slice.
