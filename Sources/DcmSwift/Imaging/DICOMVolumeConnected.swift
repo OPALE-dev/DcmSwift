@@ -69,6 +69,39 @@ extension DICOMVolume {
         return Connected(slices: bySlice.mapValues { $0.sorted() }, count: queue.count, isLimited: limited)
     }
 
+    /// The voxels whose value lies in an interval, wherever they are: a
+    /// threshold. A voxel without a value is in none.
+    ///
+    /// - Parameters:
+    ///   - range: the values kept, both ends included.
+    ///   - columns, rows, slices: the box not to leave; the volume when nil.
+    /// - Returns: the pixels of each slice that holds some, each as `row × columns + column`, in order.
+    public func voxels(in range: ClosedRange<Float>, columns: ClosedRange<Int>? = nil, rows: ClosedRange<Int>? = nil,
+                       slices: ClosedRange<Int>? = nil) -> [Int: [Int]] {
+        guard self.columns > 0, self.rows > 0, depth > 0 else { return [:] }
+        let whole = (columns: 0...self.columns - 1, rows: 0...self.rows - 1, slices: 0...depth - 1)
+        guard (columns ?? whole.columns).overlaps(whole.columns), (rows ?? whole.rows).overlaps(whole.rows),
+              (slices ?? whole.slices).overlaps(whole.slices) else { return [:] }
+        let box = (columns: (columns ?? whole.columns).clamped(to: whole.columns), rows: (rows ?? whole.rows).clamped(to: whole.rows),
+                   slices: (slices ?? whole.slices).clamped(to: whole.slices))
+        let plane = self.columns * self.rows, width = self.columns
+        var found: [Int: [Int]] = [:]
+        values.withUnsafeBufferPointer { values in
+            for slice in box.slices {
+                var inside: [Int] = []
+                for row in box.rows {
+                    let base = slice * plane + row * width
+                    for column in box.columns {
+                        let value = values[base + column]
+                        if value >= range.lowerBound, value <= range.upperBound { inside.append(row * width + column) }
+                    }
+                }
+                if !inside.isEmpty { found[slice] = inside }
+            }
+        }
+        return found
+    }
+
     /// The pixels of slices of the volume as a region: its voxels are
     /// those of the volume, thick as the gap between two slices.
     ///

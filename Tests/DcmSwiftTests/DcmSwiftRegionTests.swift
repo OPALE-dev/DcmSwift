@@ -91,6 +91,13 @@ final class DcmSwiftRegionTests: XCTestCase {
         XCTAssertEqual(limited.count, 50)
         XCTAssertTrue(limited.isLimited)
         XCTAssertEqual(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 1000, slices: 1...1)?.count, 6)
+        // A threshold takes the voxels of an interval wherever they are: the box and the voxel apart; within a box, its own.
+        XCTAssertEqual(volume.voxels(in: 100...104), [1: [26, 27, 28, 34, 35, 36], 2: [26, 27, 28, 34, 35, 36], 3: [63]])
+        XCTAssertEqual(volume.voxels(in: 103...104), [1: [27, 28, 35, 36], 2: [27, 28, 35, 36]])
+        XCTAssertEqual(volume.voxels(in: 100...104, columns: 3...7, rows: 4...7, slices: 2...9), [2: [35, 36], 3: [63]])
+        XCTAssertEqual(volume.voxels(in: 0...0).values.reduce(0) { $0 + $1.count }, 8 * 8 * 4 - 13)
+        XCTAssertTrue(volume.voxels(in: 200...300).isEmpty)
+        XCTAssertTrue(volume.voxels(in: 100...104, slices: 4...6).isEmpty)
         // No seed outside the volume or the box.
         XCTAssertNil(volume.connected(from: (8, 0, 0), tolerance: 1, limit: 10))
         XCTAssertNil(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 10, slices: 2...3))
