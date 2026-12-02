@@ -18,6 +18,11 @@ public struct DICOMRegion: Sendable {
         public let geometry: DICOMImageGeometry
         /// Each as `row × columns + column`, in order.
         public let pixels: [Int]
+
+        public init(geometry: DICOMImageGeometry, pixels: [Int]) {
+            self.geometry = geometry
+            self.pixels = pixels
+        }
     }
 
     /// Where the thickness of a voxel comes from.

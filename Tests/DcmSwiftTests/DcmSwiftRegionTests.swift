@@ -37,6 +37,65 @@ final class DcmSwiftRegionTests: XCTestCase {
         return DICOMVolume(first: first, depth: depth, sliceSpacing: 2, values: values)
     }
 
+    private func mask(_ columns: Int, _ rows: Int, _ inside: (Int, Int) -> Bool) -> [Bool] {
+        (0..<columns * rows).map { inside($0 % columns, $0 / columns) }
+    }
+
+    func testAShapeBetweenTwoPlanes() {
+        // The edge is half a pixel from the pixels on each side of it.
+        let small = mask(10, 10) { (4...5).contains($0) && (4...5).contains($1) }
+        let distances = DICOMShapeInterpolation.distances(of: small, columns: 10, rows: 10)
+        XCTAssertEqual([distances[4 * 10 + 4], distances[4 * 10 + 3], distances[4 * 10 + 2]], [0.5, -0.5, -1.5])
+        // Between a square of 2 and one of 6 around it: one of 4.
+        let large = mask(10, 10) { (2...7).contains($0) && (2...7).contains($1) }
+        let between = DICOMShapeInterpolation.masks(between: small, and: large, columns: 10, rows: 10, count: 1)
+        XCTAssertEqual(between, [mask(10, 10) { (3...6).contains($0) && (3...6).contains($1) }])
+        // Three planes between them grow from the first to the second.
+        let three = DICOMShapeInterpolation.masks(between: small, and: large, columns: 10, rows: 10, count: 3).map { $0.filter { $0 }.count }
+        XCTAssertEqual(three.count, 3)
+        XCTAssertTrue(three[0] >= 4 && three[0] <= three[1] && three[1] <= three[2] && three[2] <= 36)
+        // A square that moves without touching where it was: found half way, whole.
+        let left = mask(12, 6) { (1...3).contains($0) && (1...3).contains($1) }
+        let right = mask(12, 6) { (7...9).contains($0) && (1...3).contains($1) }
+        XCTAssertEqual(DICOMShapeInterpolation.masks(between: left, and: right, columns: 12, rows: 6, count: 1),
+                       [mask(12, 6) { (4...6).contains($0) && (1...3).contains($1) }])
+        // Discs of radius 4 and 8: half way, a disc of radius 6, within the pixels of its edge.
+        func disc(_ radius: Double) -> [Bool] { mask(24, 24) { hypot(Double($0) - 11.5, Double($1) - 11.5) <= radius } }
+        let middle = DICOMShapeInterpolation.masks(between: disc(4), and: disc(8), columns: 24, rows: 24, count: 1)[0]
+        XCTAssertEqual(Double(middle.filter { $0 }.count), Double.pi * 36, accuracy: 14)
+        // No shape from an empty mask, nor from masks of another size.
+        XCTAssertTrue(DICOMShapeInterpolation.masks(between: small, and: mask(10, 10) { _, _ in false }, columns: 10, rows: 10, count: 1).isEmpty)
+        XCTAssertTrue(DICOMShapeInterpolation.masks(between: small, and: left, columns: 10, rows: 10, count: 1).isEmpty)
+    }
+
+    func testVoxelsReachedFromASeed() throws {
+        // 8 × 8 × 4 voxels worth 0, a box of 3 × 2 × 2 worth 100 and, apart from it, a voxel worth 100.
+        let first = try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: [0, 0, 0], orientation: [1, 0, 0, 0, 1, 0])),
+                                                     columns: 8, rows: 8, rowSpacing: 1, columnSpacing: 1))
+        var values = [Float](repeating: 0, count: 8 * 8 * 4)
+        for slice in 1...2 { for row in 3...4 { for column in 2...4 { values[(slice * 8 + row) * 8 + column] = 100 + Float(column) } } }
+        values[(3 * 8 + 7) * 8 + 7] = 100
+        let volume = DICOMVolume(first: first, depth: 4, sliceSpacing: 2, values: values)
+        let box = try XCTUnwrap(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 1000))
+        XCTAssertEqual(box.count, 12)
+        XCTAssertFalse(box.isLimited)
+        XCTAssertEqual(box.slices, [1: [26, 27, 28, 34, 35, 36], 2: [26, 27, 28, 34, 35, 36]])
+        // As a region: 12 voxels of 1 × 1 × 2 mm, of the values of the volume.
+        let region = volume.region(slices: box.slices)
+        XCTAssertEqual(region.volume, 0.024, accuracy: 1e-12)
+        XCTAssertEqual(volume.statistics(in: region).mean, 103, accuracy: 1e-6)
+        // A tolerance too small for the neighbors on each side.
+        XCTAssertEqual(volume.connected(from: (3, 3, 1), tolerance: 0.5, limit: 1000)?.count, 4)
+        // Stopped at its limit, and said so; within a box, its voxels only.
+        let limited = try XCTUnwrap(volume.connected(from: (0, 0, 0), tolerance: 1, limit: 50))
+        XCTAssertEqual(limited.count, 50)
+        XCTAssertTrue(limited.isLimited)
+        XCTAssertEqual(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 1000, slices: 1...1)?.count, 6)
+        // No seed outside the volume or the box.
+        XCTAssertNil(volume.connected(from: (8, 0, 0), tolerance: 1, limit: 10))
+        XCTAssertNil(volume.connected(from: (3, 3, 1), tolerance: 5, limit: 10, slices: 2...3))
+    }
+
     func testAnROIFilledOnTheSlicesOfAVolume() throws {
         let volume = try volume()
         // A box from 9.5 to 29.5 mm on three planes: the voxels 10 to 29, 400 a slice.
