@@ -184,7 +184,7 @@ collection are readable (`frameFragments`, `frame(ofFragment:)`).
 | Calibration | Pixel size in millimeters and its source: Pixel Spacing, Imager Pixel Spacing and magnification, scanned spacing, ultrasound regions |
 | Color palettes | The well-known palettes of PS3.6 annex B and the Supplemental Palette Color Lookup Table, applied after the VOI, with an optional inversion |
 | Image geometry | Position in the patient of each pixel and back, reference lines between images of a Frame of Reference, patient directions of the edges |
-| Volumes | A regular stack as one volume, its sections along the slices, rows and columns (orthogonal MPR), thick sections by maximum, minimum or mean (MIP, MinIP), its values interpolated on any image plane (fusion of two series of one Frame of Reference), irregular stacks refused with their reason |
+| Volumes | A regular stack as one volume, its sections along the slices, rows and columns (orthogonal MPR), thick sections by maximum, minimum or mean (MIP, MinIP), planes of any orientation turned about a point (oblique MPR), its values interpolated on any image plane (fusion of two series of one Frame of Reference), irregular stacks refused with their reason |
 | PET | SUV by body weight from Bq/ml, the entries missing or inconsistent refused by name |
 | Pixel aspect | The shape of a pixel for display: a calibration of the whole image, else Pixel Aspect Ratio, else square |
 | Overlay planes | The Overlay Planes of an image (groups 6000 to 601E): packed in Overlay Data, several frames, or in the unused bits of the Pixel Data; a plane that does not hold together is read as far as it goes |

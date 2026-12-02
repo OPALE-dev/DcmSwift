@@ -80,6 +80,93 @@ final class DcmSwiftVolumeTests: XCTestCase {
         }
     }
 
+    /// A plane turned 30° about the columns of the slices cuts a cylinder tilted as much in a disc (#217).
+    func testAnObliquePlaneThroughATiltedCylinderShowsADisc() throws {
+        let first = try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: [-20, -20, -20], orientation: [1, 0, 0, 0, 1, 0])),
+                                                    columns: 41, rows: 41, rowSpacing: 1, columnSpacing: 1, frameOfReferenceUID: "1.2.3"))
+        let angle = Double.pi / 6
+        // The axis of the cylinder, through the origin: z turned 30° about y. Radius 6 mm.
+        let axis = DICOMImagePlane.rotated([0, 0, 1], about: [0, 1, 0], by: angle)
+        XCTAssertEqual(axis[0], 0.5, accuracy: 1e-12)
+        XCTAssertEqual(axis[2], 3.0.squareRoot() / 2, accuracy: 1e-12)
+        func distance(_ p: [Double]) -> Double {
+            let along = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2]
+            return zip(p, axis).map { $0 - $1 * along }.map { $0 * $0 }.reduce(0, +).squareRoot()
+        }
+        var values = [Float](repeating: 0, count: 41 * 41 * 41)
+        // A ramp as well, exact under a trilinear interpolation: x + 2 y + 4 z, a thousandth of it.
+        for s in 0..<41 { for r in 0..<41 { for c in 0..<41 {
+            let p = [Double(c) - 20, Double(r) - 20, Double(s) - 20]
+            values[(s * 41 + r) * 41 + c] = (distance(p) <= 6 ? 100 : 0) + Float(p[0] + 2 * p[1] + 4 * p[2]) / 1000
+        } } }
+        let volume = DICOMVolume(first: first, depth: 41, sliceSpacing: 1, values: values)
+        XCTAssertEqual(volume.corners.count, 8)
+        XCTAssertEqual(volume.corners.first, [-20, -20, -20])
+        XCTAssertEqual(volume.corners.last, [20, 20, 20])
+        XCTAssertEqual(volume.finestSpacing, 1)
+
+        // The slices turned 30° about their columns, through the origin.
+        let row = DICOMImagePlane.rotated([1, 0, 0], about: [0, 1, 0], by: angle)
+        let found = try XCTUnwrap(volume.planes(row: row, column: [0, 1, 0], through: [0, 0, 0]))
+        let geometry = found.stack.geometry(at: found.index)
+        for (a, b) in zip(geometry.plane.normal, axis) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        // The point is the center of the pixel given, on the plane given.
+        let center = geometry.patientPosition(of: found.pixel)
+        for value in center { XCTAssertEqual(value, 0, accuracy: 1e-9) }
+        XCTAssertEqual(geometry.frameOfReferenceUID, "1.2.3")
+        // Every corner of the volume lies within the stack.
+        for corner in volume.corners {
+            let (pixel, depth) = found.stack.first.pixelPosition(of: corner)
+            XCTAssertTrue(found.stack.first.contains(pixel))
+            XCTAssertTrue(depth >= -1e-6 && depth <= Double(found.stack.count - 1) * found.stack.spacing + 1e-6)
+        }
+
+        let sampled = volume.values(on: geometry)
+        XCTAssertEqual(sampled.columns, geometry.columns)
+        var inside = 0
+        for r in 0..<sampled.rows { for c in 0..<sampled.columns {
+            let value = sampled.values[r * sampled.columns + c]
+            guard !value.isNaN else { continue }
+            let p = geometry.patientPosition(of: .init(column: Double(c), row: Double(r)))
+            let radius = distance(p), ramp = Float(p[0] + 2 * p[1] + 4 * p[2]) / 1000
+            // In the plane, the distance from the axis is the distance from the center: a disc.
+            XCTAssertEqual(radius, ((Double(c) - found.pixel.column) * (Double(c) - found.pixel.column)
+                                    + (Double(r) - found.pixel.row) * (Double(r) - found.pixel.row)).squareRoot(), accuracy: 1e-9)
+            // A voxel and a half from the edge, the eight voxels around are all in, or all out.
+            if radius < 4.2 { XCTAssertEqual(value, 100 + ramp, accuracy: 1e-3); inside += 1 }
+            if radius > 7.8 { XCTAssertEqual(value, ramp, accuracy: 1e-3) }
+        } }
+        XCTAssertGreaterThan(inside, 40)
+        // The slice through the origin shows an ellipse instead: 6 / cos 30° along x, 6 along y.
+        let slice = volume.section(.slice, at: 20)
+        XCTAssertEqual(slice.values[20 * 41 + 20 + 6], 100 + 0.006, accuracy: 1e-4)
+        XCTAssertEqual(slice.values[(20 + 6) * 41 + 20], 100 + 0.012, accuracy: 1e-4)
+        XCTAssertLessThan(slice.values[(20 + 7) * 41 + 20], 1)
+
+        // Turned back, the planes are the slices: the values are those stored.
+        let straight = try XCTUnwrap(volume.planes(row: [1, 0, 0], column: [0, 1, 0], through: [3, -4, 5]))
+        XCTAssertEqual(straight.stack.count, 41)
+        XCTAssertEqual(straight.index, 25)
+        XCTAssertEqual(straight.pixel, .init(column: 23, row: 16))
+        XCTAssertEqual(volume.values(on: straight.stack.geometry(at: 25)).values, volume.section(.slice, at: 25).values)
+        XCTAssertNil(volume.planes(row: [1, 0, 0], column: [1, 1, 0], through: [0, 0, 0]))
+    }
+
+    func testPlanesTurnAboutAnAxisThroughThePointWhereThreeMeet() throws {
+        let axial = try XCTUnwrap(DICOMImagePlane(position: [0, 0, 7], orientation: [1, 0, 0, 0, 1, 0]))
+        let coronal = try XCTUnwrap(DICOMImagePlane(position: [0, 5, 0], orientation: [1, 0, 0, 0, 0, -1]))
+        let sagittal = try XCTUnwrap(DICOMImagePlane(position: [3, 0, 0], orientation: [0, 1, 0, 0, 0, -1]))
+        let point = try XCTUnwrap(DICOMImagePlane.intersection(axial, coronal, sagittal))
+        for (a, b) in zip(point, [3.0, 5, 7]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        XCTAssertNil(DICOMImagePlane.intersection(axial, axial, sagittal))
+        // The coronal plane turned a quarter about the normal of the slices, through the point, is sagittal.
+        let turned = coronal.rotated(about: axial.normal, through: point, by: .pi / 2)
+        for (a, b) in zip(turned.normal.map(abs), [1.0, 0, 0]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        let again = try XCTUnwrap(DICOMImagePlane.intersection(axial, turned, coronal))
+        for (a, b) in zip(again, point) { XCTAssertEqual(a, b, accuracy: 1e-9) }
+        for (a, b) in zip(DICOMImagePlane.rotated([1, 0, 0], about: [0, 0, 2], by: .pi / 2), [0.0, 1, 0]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+    }
+
     func testSectionsAlongEachAxisAreTheVoxelsTheyCross() throws {
         // Given out of order: the volume follows the position, 3 mm apart.
         let volume = try volume([6, 0, 9, 3])
