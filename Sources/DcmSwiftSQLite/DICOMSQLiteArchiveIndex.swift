@@ -29,7 +29,13 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             if let handle { sqlite3_close(handle) }
             throw SQLiteArchiveError(message)
         }
-        sqlite3_busy_timeout(handle, 5_000)
+        // Another connection to the same file (an application's own tables) waits in short steps,
+        // not the milliseconds of `sqlite3_busy_timeout`: about 5 s in all.
+        sqlite3_busy_handler(handle, { _, attempt in
+            guard attempt < 25_000 else { return 0 }
+            usleep(attempt < 100 ? 50 : 200)
+            return 1
+        }, nil)
         do {
             try Self.execute(handle, "PRAGMA foreign_keys = ON")
             // Readers beside the writer, and one sync per checkpoint rather than per instance stored:

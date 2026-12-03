@@ -136,12 +136,24 @@ public actor DICOMArchive {
 
     /// Indexes a Part 10 file where it is, without copying it: an
     /// application that keeps its own files serves them through the archive.
-    /// An entry of the same SOP Instance UID is replaced.
+    /// An entry of the same SOP Instance UID is replaced. The file is read
+    /// where the caller runs, not on the archive: several are read together.
     @discardableResult
-    public func index(file url: URL) async throws -> Record {
+    public nonisolated func index(file url: URL) async throws -> Record {
         let record = try Self.record(of: url)
         try await index.save(Self.document(record), in: .instances)
         return record
+    }
+
+    /// The record of a Part 10 file whose data set the caller already read:
+    /// only its File Meta Information is read again.
+    public static func record(of url: URL, dataSet: DataSet) throws -> Record {
+        record(location: url.path, header: try DICOMPart10Header.read(url), dataSet: dataSet)
+    }
+
+    /// Indexes a record made by `record(of:dataSet:)`; an entry of the same SOP Instance UID is replaced.
+    public nonisolated func index(_ record: Record) async throws {
+        try await index.save(Self.document(record), in: .instances)
     }
 
     /// Removes an instance from the index and, unless `keepingFile`, its
