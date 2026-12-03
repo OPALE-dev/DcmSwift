@@ -9,8 +9,10 @@ private final class SQLiteConnection: @unchecked Sendable {
 }
 
 /// A standalone SQLite archive index. It keeps one JSON document per
-/// collection/identifier and indexes top-level UI values for safe C-FIND
-/// candidate pruning. Other conditions are left to DcmSwift's exact matcher.
+/// collection/identifier and indexes top-level UI values, and the values of
+/// the usual query keys (`indexedKeys`), for safe C-FIND candidate pruning:
+/// equality, the literal start of a wild card or a name, and date ranges.
+/// What it cannot narrow is left to DcmSwift's exact matcher.
 ///
 /// The schema is created on open. A SQLite transaction makes each mutation
 /// atomic across processes; `replace` compares the stored document version.
@@ -37,11 +39,93 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_documents (collection TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, attributes BLOB NOT NULL, metadata BLOB NOT NULL, PRIMARY KEY (collection,id))")
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_uids (collection TEXT NOT NULL, id TEXT NOT NULL, tag TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (collection,id,tag,value), FOREIGN KEY (collection,id) REFERENCES archive_documents(collection,id) ON DELETE CASCADE)")
             try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_uids_find ON archive_uids(collection,tag,value,id)")
+            // The values of the query keys: text as stored, names folded, dates as their first moment.
+            try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_values (collection TEXT NOT NULL, id TEXT NOT NULL, tag TEXT NOT NULL, value TEXT, moment INTEGER, FOREIGN KEY (collection,id) REFERENCES archive_documents(collection,id) ON DELETE CASCADE)")
+            try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_values_text ON archive_values(collection,tag,value,id)")
+            try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_values_moment ON archive_values(collection,tag,moment,id)")
+            try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_values_document ON archive_values(collection,id)")
+            try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         } catch {
             sqlite3_close(handle)
             throw error
         }
         connection = SQLiteConnection(handle)
+    }
+
+    /// Whether the values of the documents were checked against `valuesVersion`: at the first use.
+    private var valuesChecked = false
+
+    /// The query keys whose values are indexed, by tag, with their VR: those
+    /// of the patient, study and series levels that queries constrain most.
+    public static let indexedKeys: [String: String] = [
+        "00100010": "PN", "00100020": "LO", "00100030": "DA", "00100040": "CS",
+        "00080020": "DA", "00080050": "SH", "00080090": "PN", "00081030": "LO", "00200010": "SH",
+        "00080060": "CS", "00080061": "CS", "0008103E": "LO",
+    ]
+    /// Raised when `indexedKeys` or the form of their values changes: the values are indexed again.
+    static let valuesVersion = "1"
+
+    /// Indexes the values of the documents written before `archive_values`, or with another `valuesVersion`.
+    private func indexValuesIfNeeded() throws {
+        guard !valuesChecked else { return }
+        valuesChecked = true
+        let read = try prepare("SELECT value FROM archive_meta WHERE key='values_version'")
+        let current = try step(read) == SQLITE_ROW ? sqlite3_column_text(read, 0).map { String(cString: $0) } : nil
+        sqlite3_finalize(read)
+        guard current != Self.valuesVersion else { return }
+        try transaction {
+            try Self.execute(db, "DELETE FROM archive_values")
+            let all = try prepare("SELECT id,version,attributes,metadata,collection FROM archive_documents")
+            defer { sqlite3_finalize(all) }
+            while try step(all) == SQLITE_ROW {
+                let document = try decode(all)
+                guard let collection = sqlite3_column_text(all, 4).map({ String(cString: $0) }) else { continue }
+                try writeValues(document, collection: DICOMArchiveCollection(rawValue: collection), replacing: false)
+            }
+            try Self.execute(db, "INSERT OR REPLACE INTO archive_meta(key,value) VALUES('values_version','\(Self.valuesVersion)')")
+        }
+    }
+
+    /// The rows of `archive_values` for a document: each value of an indexed key.
+    private func writeValues(_ document: DICOMArchiveDocument, collection: DICOMArchiveCollection, replacing: Bool = true) throws {
+        if replacing {
+            let remove = try prepare("DELETE FROM archive_values WHERE collection=? AND id=?")
+            defer { sqlite3_finalize(remove) }
+            try bind(collection.rawValue, to: remove, at: 1)
+            try bind(document.id, to: remove, at: 2)
+            _ = try step(remove)
+        }
+        let insert = try prepare("INSERT INTO archive_values(collection,id,tag,value,moment) VALUES(?,?,?,?,?)")
+        defer { sqlite3_finalize(insert) }
+        func add(_ tag: String, value: String?, moment: Int?) throws {
+            sqlite3_reset(insert)
+            sqlite3_clear_bindings(insert)
+            try bind(collection.rawValue, to: insert, at: 1)
+            try bind(document.id, to: insert, at: 2)
+            try bind(tag, to: insert, at: 3)
+            if let value { try bind(value, to: insert, at: 4) }
+            if let moment { sqlite3_bind_int64(insert, 5, Int64(moment)) }
+            _ = try step(insert)
+        }
+        for (tag, vr) in Self.indexedKeys {
+            guard let item = document.attributes[tag] as? [String: Any] else { continue }
+            var stored: Set<String> = []
+            for value in DICOMQueryMatcher.storedStrings(item) where !value.isEmpty {
+                switch vr {
+                case "DA":
+                    if let range = DICOMQuery.normalizedRange(value, vr: vr) { try add(tag, value: nil, moment: range.lowerBound) }
+                case "PN":
+                    // As the matcher tries them: the whole name, and each of its component groups.
+                    stored.insert(DICOMQueryMatcher.foldedName(value))
+                    for group in value.split(separator: "=", omittingEmptySubsequences: true) {
+                        stored.insert(DICOMQueryMatcher.foldedName(String(group)))
+                    }
+                default:
+                    stored.insert(value)
+                }
+            }
+            for value in stored.sorted() { try add(tag, value: value, moment: nil) }
+        }
     }
 
     private var db: OpaquePointer { connection.handle }
@@ -142,6 +226,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     }
 
     public func insert(_ document: DICOMArchiveDocument, into collection: DICOMArchiveCollection) throws {
+        try indexValuesIfNeeded()
         try transaction {
             let (attributes, metadata) = try encode(document)
             let statement = try prepare("INSERT OR IGNORE INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?)")
@@ -153,10 +238,12 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             _ = try step(statement)
             guard sqlite3_changes(db) == 1 else { throw DICOMArchiveError.duplicate(document.id) }
             try writeUIDs(document, collection: collection)
+            try writeValues(document, collection: collection)
         }
     }
 
     public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) throws {
+        try indexValuesIfNeeded()
         try transaction {
             let (attributes, metadata) = try encode(document)
             let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
@@ -167,12 +254,14 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             try bind(metadata, to: statement, at: 4)
             _ = try step(statement)
             try writeUIDs(document, collection: collection)
+            try writeValues(document, collection: collection)
         }
     }
 
     @discardableResult
     public func replace(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) throws -> Int {
-        try transaction {
+        try indexValuesIfNeeded()
+        return try transaction {
             let (attributes, metadata) = try encode(document)
             let statement = try prepare("UPDATE archive_documents SET version=version+1, attributes=?, metadata=? WHERE collection=? AND id=? AND version=?")
             defer { sqlite3_finalize(statement) }
@@ -187,6 +276,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
                 throw DICOMArchiveError.conflict(document.id)
             }
             try writeUIDs(document, collection: collection)
+            try writeValues(document, collection: collection)
             return document.version + 1
         }
     }
@@ -211,15 +301,24 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 
     public func documents(in collection: DICOMArchiveCollection,
                           matching query: DICOMQuery) throws -> [DICOMArchiveDocument] {
+        try indexValuesIfNeeded()
         var sql = "SELECT d.id,d.version,d.attributes,d.metadata FROM archive_documents d WHERE d.collection=?"
         var constraints: [(String, [String])] = []
+        var narrowing: [(sql: String, texts: [String], numbers: [Int])] = []
+        for condition in query.conditions where condition.path.count == 1 {
+            if let clause = Self.valueClause(condition) { narrowing.append(clause) }
+        }
         for condition in query.conditions where condition.path.count == 1 && condition.vr == "UI" {
-            if case .equals(let values) = condition.constraint, !values.isEmpty {
+            // A list longer than SQLite binds is left to the matcher: looser, never stricter.
+            if case .equals(let values) = condition.constraint, !values.isEmpty, values.count <= 10_000 {
                 // By `archive_uids_find`: a correlated EXISTS probes every document of the collection.
                 sql += " AND d.id IN (SELECT u.id FROM archive_uids u WHERE u.collection=? AND u.tag=? AND u.value IN ("
                     + Array(repeating: "?", count: values.count).joined(separator: ",") + "))"
                 constraints.append((condition.path[0], values))
             }
+        }
+        for clause in narrowing {
+            sql += " AND d.id IN (SELECT v.id FROM archive_values v WHERE v.collection=? AND " + clause.sql + ")"
         }
         sql += " ORDER BY d.id"
         let statement = try prepare(sql)
@@ -232,6 +331,63 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             position += 2
             for value in values { try bind(value, to: statement, at: position); position += 1 }
         }
+        for clause in narrowing {
+            try bind(collection.rawValue, to: statement, at: position)
+            position += 1
+            for text in clause.texts { try bind(text, to: statement, at: position); position += 1 }
+            for number in clause.numbers { sqlite3_bind_int64(statement, position, Int64(number)); position += 1 }
+        }
+        var found: [DICOMArchiveDocument] = []
+        while try step(statement) == SQLITE_ROW { found.append(try decode(statement)) }
+        return found
+    }
+
+    /// The condition of `archive_values` a query condition comes down to, never stricter than the
+    /// matcher: nil for a key that is not indexed, or a constraint the index cannot narrow.
+    static func valueClause(_ condition: DICOMQuery.Condition) -> (sql: String, texts: [String], numbers: [Int])? {
+        // A key sent with another VR is matched as that VR: not by values indexed as this one.
+        guard let tag = condition.path.first, let vr = indexedKeys[tag], condition.vr == vr else { return nil }
+        /// The values that start with `prefix`: by the index, as a range.
+        func starting(_ prefix: String) -> (sql: String, texts: [String], numbers: [Int])? {
+            guard !prefix.isEmpty else { return nil }
+            return ("v.tag=? AND v.value>=? AND v.value<?", [tag, prefix, prefix + "\u{10FFFF}"], [])
+        }
+        func literalPrefix(_ pattern: String) -> String {
+            String(pattern.prefix { $0 != "*" && $0 != "?" })
+        }
+        switch condition.constraint {
+        case .equals(let values) where vr != "PN" && vr != "DA" && !values.isEmpty && values.count <= 1_000:
+            return ("v.tag=? AND v.value IN (" + Array(repeating: "?", count: values.count).joined(separator: ",") + ")",
+                    [tag] + values, [])
+        case .wildcard(let pattern) where vr != "PN" && vr != "DA":
+            return starting(literalPrefix(pattern))
+        case .personName(let pattern) where vr == "PN":
+            return starting(literalPrefix(pattern))
+        case .range(let range) where vr == "DA":
+            return ("v.tag=? AND v.moment BETWEEN ? AND ?", [tag], [range.lowerBound, range.upperBound])
+        case .dateTime(_, let range) where vr == "DA":
+            // The date of a moment in the range: from the start of its first day.
+            let day = 86_400_000_000
+            let lower = range.lowerBound == Int.min ? Int.min : range.lowerBound - ((range.lowerBound % day) + day) % day
+            return ("v.tag=? AND v.moment BETWEEN ? AND ?", [tag], [lower, range.upperBound])
+        default:
+            return nil
+        }
+    }
+
+    public func documents(in collection: DICOMArchiveCollection, metadata key: String,
+                          oneOf values: Set<String>) throws -> [DICOMArchiveDocument] {
+        guard !values.isEmpty else { return [] }
+        // Read in SQLite, without decoding the documents that do not match.
+        let path = "$.\"" + key.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let sql = "SELECT id,version,attributes,metadata FROM archive_documents WHERE collection=? AND json_extract(CAST(metadata AS TEXT), ?) IN ("
+            + Array(repeating: "?", count: values.count).joined(separator: ",") + ") ORDER BY id"
+        let statement = try prepare(sql)
+        defer { sqlite3_finalize(statement) }
+        try bind(collection.rawValue, to: statement, at: 1)
+        try bind(path, to: statement, at: 2)
+        var position: Int32 = 3
+        for value in values.sorted() { try bind(value, to: statement, at: position); position += 1 }
         var found: [DICOMArchiveDocument] = []
         while try step(statement) == SQLITE_ROW { found.append(try decode(statement)) }
         return found
@@ -241,4 +397,5 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 public struct SQLiteArchiveError: Error, CustomStringConvertible, Sendable {
     public let description: String
     public init(_ description: String) { self.description = description }
+
 }

@@ -1,3 +1,4 @@
+import CSQLite
 import DcmSwift
 import DcmSwiftArchiveConformance
 import DcmSwiftSQLite
@@ -74,5 +75,119 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         XCTAssertTrue(elsewhere.isEmpty)
         // 100 documents of 20 000: a few milliseconds by the index, tens of them by a scan.
         XCTAssertLessThan(each, 0.010, "\(each * 1000) ms per query")
+    }
+
+    /// Documents of the instances level with the usual query keys, some multi-valued, some names
+    /// with accents and component groups, some dates missing or invalid.
+    private func queryDocuments(_ count: Int) -> [DICOMArchiveDocument] {
+        let names = ["DOE^JANE", "Doe^John", "DUPONT^Élodie", "Yamada^Tarou=山田^太郎=やまだ^たろう", "SMITH^ANN^^^", "O'BRIEN^PAT"]
+        let modalities = ["CT", "MR", "US", "PT", "SR"]
+        return (0..<count).map { index in
+            var attributes: [String: Any] = [
+                "00080018": ["vr": "UI", "Value": ["2.25.8.\(index)"]],
+                "0020000D": ["vr": "UI", "Value": ["2.25.8.s\(index / 10)"]],
+                "00100010": ["vr": "PN", "Value": [["Alphabetic": names[index % names.count].components(separatedBy: "=")[0],
+                                                     "Ideographic": names[index % names.count].components(separatedBy: "=").dropFirst().first ?? ""]]],
+                "00100020": ["vr": "LO", "Value": ["PID\(index % 97)"]],
+                "00080050": ["vr": "SH", "Value": ["ACC\(index / 10)"]],
+                "00080060": ["vr": "CS", "Value": [modalities[index % modalities.count]]],
+                "00080061": ["vr": "CS", "Value": [modalities[index % modalities.count], "SR"]],
+                "00081030": ["vr": "LO", "Value": ["Chest \(index % 7)"]],
+            ]
+            if index % 13 != 0 {
+                attributes["00080020"] = ["vr": "DA", "Value": [index % 29 == 0 ? "2019XX01" : String(format: "20%02d%02d%02d", 10 + index % 15, 1 + index % 12, 1 + index % 28)]]
+                attributes["00080030"] = ["vr": "TM", "Value": ["101500"]]
+            }
+            return DICOMArchiveDocument(id: "2.25.8.\(index)", attributes: attributes)
+        }
+    }
+
+    private var queryKeys: [[String: Any]] {
+        [
+            ["00100010": ["vr": "PN", "Value": [["Alphabetic": "doe*"]]]],
+            ["00100010": ["vr": "PN", "Value": [["Alphabetic": "dupont^elodie"]]]],
+            ["00100010": ["vr": "PN", "Value": [["Alphabetic": "山田*"]]]],
+            ["00100010": ["vr": "PN", "Value": [["Alphabetic": "*ANN"]]]],
+            ["00100010": ["vr": "PN", "Value": [["Alphabetic": "SMITH^ANN"]]]],
+            ["00100020": ["vr": "LO", "Value": ["PID7"]]],
+            ["00100020": ["vr": "LO", "Value": ["PID1*"]]],
+            ["00100020": ["vr": "LO", "Value": ["P?D3"]]],
+            ["00100020": ["vr": "LO", "Value": ["pid7"]]],
+            ["00080050": ["vr": "SH", "Value": ["ACC12", "ACC13"]]],
+            ["00080060": ["vr": "CS", "Value": ["MR"]]],
+            ["00080061": ["vr": "CS", "Value": ["SR"]]],
+            ["00081030": ["vr": "LO", "Value": ["Chest*"]]],
+            ["00080020": ["vr": "DA", "Value": ["20150101-20161231"]]],
+            ["00080020": ["vr": "DA", "Value": ["-20120601"]]],
+            ["00080020": ["vr": "DA", "Value": ["20100101"]]],
+            ["00080020": ["vr": "DA", "Value": ["20150101-20151231"]], "00080030": ["vr": "TM", "Value": ["090000-120000"]]],
+            ["00080020": ["vr": "DA", "Value": ["20180101-"]], "00080060": ["vr": "CS", "Value": ["CT"]],
+             "00100010": ["vr": "PN", "Value": [["Alphabetic": "D*"]]]],
+            ["00100020": ["vr": "PN", "Value": [["Alphabetic": "PID7"]]]],
+        ]
+    }
+
+    /// Each query finds through the index every document the matcher accepts, and only a few others.
+    private func checkNarrowing(_ index: DICOMSQLiteArchiveIndex, documents: [DICOMArchiveDocument]) async throws {
+        let matcher = DICOMQueryMatcher()
+        for keys in queryKeys {
+            let query = DICOMQuery(identifier: keys)
+            let candidates = Set(try await index.documents(in: .instances, matching: query).map(\.id))
+            let expected = Set(documents.filter { matcher.match(keys, against: $0.attributes) != nil }.map(\.id))
+            XCTAssertTrue(expected.isSubset(of: candidates), "\(keys): \(expected.subtracting(candidates).count) matches missed")
+            XCTAssertFalse(expected.isEmpty && keys.count == 1 && keys["00100020"] == nil, "\(keys) finds something")
+        }
+        // Narrowed, not the whole collection.
+        let name = try await index.documents(in: .instances, matching: DICOMQuery(identifier: queryKeys[1]))
+        XCTAssertEqual(name.count, documents.count / 6 + (documents.count % 6 > 2 ? 1 : 0))
+        let range = try await index.documents(in: .instances, matching: DICOMQuery(identifier: queryKeys[13]))
+        XCTAssertLessThan(range.count, documents.count / 3)
+    }
+
+    func testNarrowsByTheUsualKeysNeverStricterThanTheMatcher() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-sqlite-\(UUID().uuidString).db").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let documents = queryDocuments(1_200)
+        do {
+            let index = try DICOMSQLiteArchiveIndex(path: path)
+            for document in documents { try await index.save(document, in: .instances) }
+            try await checkNarrowing(index, documents: documents)
+            // A document saved again keeps one set of values; a removed one, none.
+            var changed = documents[1]
+            changed.attributes["00100020"] = ["vr": "LO", "Value": ["CHANGED"]]
+            try await index.save(changed, in: .instances)
+            let old = try await index.documents(in: .instances, matching: DICOMQuery(identifier: ["00100020": ["vr": "LO", "Value": ["PID1"]]]))
+            XCTAssertFalse(old.contains { $0.id == changed.id })
+            let new = try await index.documents(in: .instances, matching: DICOMQuery(identifier: ["00100020": ["vr": "LO", "Value": ["CHANGED"]]]))
+            XCTAssertEqual(new.map(\.id), [changed.id])
+            try await index.save(documents[1], in: .instances)
+        }
+        // An archive written before the values were indexed: they are indexed when it opens.
+        do {
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(path, &handle), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(handle, "DELETE FROM archive_values; DELETE FROM archive_meta;", nil, nil, nil), SQLITE_OK)
+            sqlite3_close(handle)
+            let reopened = try DICOMSQLiteArchiveIndex(path: path)
+            try await checkNarrowing(reopened, documents: documents)
+        }
+    }
+
+    func testFindsSubscriptionsByMetadataWithoutReadingTheOthers() async throws {
+        let index = try DICOMSQLiteArchiveIndex(path: ":memory:")
+        for number in 0..<50 {
+            try await index.save(DICOMArchiveDocument(id: "s\(number)", attributes: [:],
+                                                      metadata: ["workitem": "w\(number % 5)", "ae": "A\"\(number)"]),
+                                 in: .unifiedProcedureSteps)
+        }
+        let found = try await index.documents(in: .unifiedProcedureSteps, metadata: "workitem", oneOf: ["w1", "w3"])
+        XCTAssertEqual(found.map(\.id), (0..<50).filter { $0 % 5 == 1 || $0 % 5 == 3 }.map { "s\($0)" }.sorted())
+        let quoted = try await index.documents(in: .unifiedProcedureSteps, metadata: "ae", oneOf: ["A\"7"])
+        XCTAssertEqual(quoted.map(\.id), ["s7"])
+        let none = try await index.documents(in: .unifiedProcedureSteps, metadata: "missing", oneOf: ["x"])
+        XCTAssertTrue(none.isEmpty)
     }
 }

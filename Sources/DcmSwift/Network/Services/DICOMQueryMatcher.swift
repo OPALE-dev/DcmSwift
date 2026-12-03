@@ -216,6 +216,11 @@ public struct DICOMQueryMatcher: Sendable {
     }
 
     /// The Values of a JSON attribute as strings; a PN as `A=I=P`.
+    /// The values of a stored attribute of the DICOM JSON Model as the
+    /// matcher compares them: a name as its groups joined by `=`. Adapters
+    /// index them in this form.
+    public static func storedStrings(_ attribute: [String: Any]) -> [String] { strings(attribute) }
+
     static func strings(_ attribute: [String: Any]) -> [String] {
         (attribute["Value"] as? [Any] ?? []).map { value in
             switch value {
