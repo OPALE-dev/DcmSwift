@@ -51,6 +51,9 @@ final class DcmSwiftNetworkNegotiationTests: XCTestCase {
         let requestorView = try DICOMAssociationNegotiator.negotiated(request: rq, accept: accept)
         XCTAssertEqual(requestorView.presentationContexts, negotiated.presentationContexts)
         XCTAssertEqual(requestorView.contexts(for: ct).map(\.transferSyntax), [jpegLS])
+        // And why each of the others was rejected.
+        XCTAssertEqual(requestorView.rejectedPresentationContexts,
+                       [5: .abstractSyntaxNotSupported, 7: .transferSyntaxesNotSupported, 0: .noReason])
     }
 
     func testAcceptsAssociationSeesTheCandidateAndRejectsPermanently() throws {

@@ -37,6 +37,9 @@ public struct DICOMNegotiatedAssociation: Equatable, Sendable {
     public var userIdentity: DICOMUserIdentity?
     public var extendedNegotiations: [DICOMExtendedNegotiation]
     public var commonExtendedNegotiations: [DICOMCommonExtendedNegotiation] = []
+    /// The presentation contexts the acceptor rejected, with its reason,
+    /// by ID (PS3.8 Table 9-18); filled on the requestor's side.
+    public var rejectedPresentationContexts: [UInt8: DICOMPresentationContextResult.Result] = [:]
 
     /// The accepted contexts for an abstract syntax, in ID order.
     public func contexts(for abstractSyntax: String) -> [DICOMAcceptedPresentationContext] {
@@ -332,6 +335,12 @@ public enum DICOMAssociationNegotiator {
             accept.userInformation.roleSelections.map { ($0.sopClassUID, $0) }, uniquingKeysWith: { first, _ in first })
         let proposedRoles = Set(request.userInformation.roleSelections.map(\.sopClassUID))
         var accepted: [UInt8: DICOMAcceptedPresentationContext] = [:]
+        var rejected: [UInt8: DICOMPresentationContextResult.Result] = [:]
+        let acceptedIDs = Set(accept.presentationContexts.filter { $0.result == .acceptance }.map(\.id))
+        for result in accept.presentationContexts
+        where result.result != .acceptance && proposals[result.id] != nil && !acceptedIDs.contains(result.id) {
+            rejected[result.id] = result.result
+        }
         for result in accept.presentationContexts where result.result == .acceptance {
             guard let proposal = proposals[result.id], accepted[result.id] == nil else {
                 throw DICOMPDUError(.invalidPDUParameterValue, "presentation context \(result.id) was not proposed")
@@ -372,7 +381,7 @@ public enum DICOMAssociationNegotiator {
            request.userInformation.asynchronousOperationsWindow != nil {
             window = reply
         }
-        return DICOMNegotiatedAssociation(
+        var negotiated = DICOMNegotiatedAssociation(
             callingAETitle: request.callingAETitle, calledAETitle: request.calledAETitle,
             presentationContexts: accepted,
             requestorMaximumLength: request.userInformation.maximumLength ?? 0,
@@ -384,5 +393,7 @@ public enum DICOMAssociationNegotiator {
             userIdentity: request.userInformation.userIdentity,
             extendedNegotiations: accept.userInformation.extendedNegotiations,
             commonExtendedNegotiations: request.userInformation.commonExtendedNegotiations)
+        negotiated.rejectedPresentationContexts = rejected
+        return negotiated
     }
 }
