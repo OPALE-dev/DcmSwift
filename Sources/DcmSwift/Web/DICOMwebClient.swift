@@ -60,10 +60,18 @@ public final class DICOMwebClient: Sendable {
     /// Receives each request and response, payloads included, for a
     /// debugging console.
     public let httpTrace: DICOMwebHTTPTrace?
+    /// The TLS configuration of `withTLS`, for the notification connection over wss.
+    let tls: DICOMTLSConfiguration?
     private let httpClient: HTTPClient
 
-    public init(baseURI: String, headers: [(name: String, value: String)] = [], timeout: TimeAmount = .seconds(60),
+    public convenience init(baseURI: String, headers: [(name: String, value: String)] = [], timeout: TimeAmount = .seconds(60),
                 httpClient: HTTPClient = .shared, httpTrace: DICOMwebHTTPTrace? = nil) {
+        self.init(baseURI: baseURI, headers: headers, timeout: timeout, httpClient: httpClient, httpTrace: httpTrace, tls: nil)
+    }
+
+    init(baseURI: String, headers: [(name: String, value: String)], timeout: TimeAmount,
+         httpClient: HTTPClient, httpTrace: DICOMwebHTTPTrace?, tls: DICOMTLSConfiguration?) {
+        self.tls = tls
         var baseURI = baseURI
         while baseURI.hasSuffix("/") { baseURI.removeLast() }
         self.baseURI = baseURI
@@ -492,7 +500,7 @@ extension DICOMwebClient {
         let result: Result
         do {
             result = try await body(DICOMwebClient(baseURI: baseURI, headers: headers, timeout: timeout, httpClient: httpClient,
-                                                httpTrace: httpTrace))
+                                                httpTrace: httpTrace, tls: tls))
         } catch {
             try? await httpClient.shutdown()
             throw error

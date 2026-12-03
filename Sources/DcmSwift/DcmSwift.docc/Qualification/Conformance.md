@@ -307,8 +307,16 @@ the bare query), <code>changeWorkitemState(_:to:transactionUID:)</code>,
 <code>requestWorkitemCancellation(_:reason:)</code>,
 <code>subscribe(_:to:deletionLock:)</code> to one workitem, every workitem or
 those matching a <code>filter</code>, <code>unsubscribe(_:from:)</code> and
-<code>suspendGlobalSubscription(_:filtered:)</code>. It does not open the
-WebSocket notification connection: the host does.
+<code>suspendGlobalSubscription(_:filtered:)</code>.
+<code>openNotificationConnection(_:)</code> opens the notification connection
+of a subscriber (<code>DICOMwebNotificationConnection</code>, macOS 13/iOS 16
+or Linux): a WebSocket (RFC 6455) at <code>/subscribers/{ae}</code> under the
+Base URI, ws or wss with the TLS configuration of the client, the « dicom »
+subprotocol, an Origin and the header fields of the client; its event reports
+arrive as <code>DICOMUPSEventReport</code> (workitem, Event Type ID, the
+Event Information in DICOM JSON). Client frames are masked; ping is answered,
+a close is echoed; a lost connection ends the stream with an error, and
+reconnecting is the host's. Its frames are not traced.
 
 Not supported yet: other PS3.18 services (Non-Patient
 Instance, Storage Commitment, MWL, MPPS), metadata with Bulk Data in STOW-RS,

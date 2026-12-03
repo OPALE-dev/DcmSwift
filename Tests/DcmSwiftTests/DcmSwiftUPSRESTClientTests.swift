@@ -104,4 +104,56 @@ final class DcmSwiftUPSRESTClientTests: XCTestCase {
         XCTAssertFalse(left.contains { $0.metadata["ae"] == "WATCHER" && $0.metadata["uid"] == uid })
         for listener in listeners { await steps.eventHub.disconnect(listener.id) }
     }
+
+    /// The notification connection over a real WebSocket (PS3.18 8.10.4, 11.10; RFC 6455): opened, it lets the
+    /// AE subscribe; a change of state of the workitem arrives as an event report; closed, the server forgets it.
+    @available(macOS 13, iOS 16, tvOS 16, watchOS 9, *)
+    func testNotificationConnectionReceivesEvents() async throws {
+        let uid = "2.25.202612031202"
+        try await client.createWorkitem(try scheduled(), uid: uid)
+        XCTAssertEqual(DICOMwebNotificationConnection.url(baseURI: "https://pacs.example/dicomweb/", aeTitle: "WS AE"),
+                       "wss://pacs.example/dicomweb/subscribers/WS%20AE")
+        // Not yet connected: the subscription is refused.
+        do {
+            try await client.subscribe("SOCKET", to: .workitem(uid))
+            XCTFail("a subscriber with no notification connection is refused")
+        } catch let error as DICOMwebClientError {
+            XCTAssertEqual(error.status, 404)
+        }
+
+        let connection = try await client.openNotificationConnection("SOCKET")
+        XCTAssertTrue(connection.url.hasPrefix("ws://127.0.0.1:"))
+        var connected = false
+        for _ in 0..<100 where !connected {
+            connected = await steps.eventHub.isConnected("SOCKET")
+            if !connected { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertTrue(connected)
+        try await client.subscribe("SOCKET", to: .workitem(uid))
+
+        let received = Task { () -> [DICOMUPSEventReport] in
+            var reports: [DICOMUPSEventReport] = []
+            for try await report in connection.events {
+                reports.append(report)
+                if report.eventType == 1, (try? report.dataSet())?.string(forTag: "ProcedureStepState") == "IN PROGRESS" { break }
+            }
+            return reports
+        }
+        try await client.changeWorkitemState(uid, to: "IN PROGRESS", transactionUID: "2.25.8")
+        let timeout = Task { try await Task.sleep(for: .seconds(10)); received.cancel() }
+        let reports = try await received.value
+        timeout.cancel()
+        let state = try XCTUnwrap(reports.last)
+        XCTAssertEqual(state.workitemUID, uid)
+        XCTAssertEqual(state.eventType, 1)
+        XCTAssertEqual(try state.dataSet().string(forTag: "ProcedureStepState"), "IN PROGRESS")
+
+        connection.close()
+        var gone = false
+        for _ in 0..<150 where !gone {
+            gone = await !steps.eventHub.isConnected("SOCKET")
+            if !gone { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertTrue(gone, "closed, the server forgets the connection")
+    }
 }
