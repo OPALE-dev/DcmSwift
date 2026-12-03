@@ -245,6 +245,113 @@ public final class DICOMwebClient: Sendable {
         return String(decoding: body, as: UTF8.self)
     }
 
+    // MARK: Worklist (UPS-RS, PS3.18 11)
+
+    /// The workitems matching a query (PS3.18 11.9).
+    public func searchWorkitems(query: DICOMwebSearchQuery = DICOMwebSearchQuery()) async throws -> DICOMwebSearchResult {
+        let target = "/workitems" + (query.queryString.isEmpty ? "" : "?" + query.queryString)
+        let response = try await execute(.GET, target, accept: DICOMwebMediaType.dicomJSON.description)
+        let body = try await Self.collect(response.body)
+        try Self.check(response, body)
+        return DICOMwebSearchResult(matches: body.isEmpty ? [] : try DICOMJSON.decode(body), warnings: response.headers["Warning"])
+    }
+
+    /// A workitem (PS3.18 11.5).
+    public func workitem(_ uid: String) async throws -> DataSet {
+        let response = try await execute(.GET, "/workitems/" + Self.component(uid), accept: DICOMwebMediaType.dicomJSON.description)
+        let body = try await Self.collect(response.body)
+        try Self.check(response, body)
+        guard let dataSet = try DICOMJSON.decode(body).first else {
+            throw DICOMwebClientError(status: Int(response.status.code), message: "no workitem in the response")
+        }
+        return dataSet
+    }
+
+    /// Creates a workitem (PS3.18 11.4), its UID in the query: the origin server takes it, or answers with an error.
+    /// Returns the Location the server gave, if any.
+    @discardableResult
+    public func createWorkitem(_ dataSet: DataSet, uid: String) async throws -> String? {
+        let response = try await execute(.POST, "/workitems?workitem=" + Self.component(uid), accept: DICOMwebMediaType.dicomJSON.description,
+                                         contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([dataSet])))
+        try Self.check(response, try await Self.collect(response.body))
+        return response.headers["Location"].first
+    }
+
+    /// Changes attributes of a workitem (PS3.18 11.6); a workitem IN PROGRESS needs its Transaction UID.
+    public func updateWorkitem(_ uid: String, changes: DataSet, transactionUID: String? = nil) async throws {
+        let target = "/workitems/" + Self.component(uid) + (transactionUID.map { "?" + Self.component($0) } ?? "")
+        let response = try await execute(.POST, target, accept: DICOMwebMediaType.dicomJSON.description,
+                                         contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([changes])))
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// Changes the state of a workitem (PS3.18 11.7): IN PROGRESS with a new Transaction UID, then COMPLETED or
+    /// CANCELED with the same.
+    public func changeWorkitemState(_ uid: String, to state: String, transactionUID: String) async throws {
+        let dataSet = DataSet()
+        _ = dataSet.set(value: state, forTagName: "ProcedureStepState")
+        _ = dataSet.set(value: transactionUID, forTagName: "TransactionUID")
+        let response = try await execute(.PUT, "/workitems/" + Self.component(uid) + "/state", accept: DICOMwebMediaType.dicomJSON.description,
+                                         contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([dataSet])))
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// Asks the performer of a workitem to cancel it (PS3.18 11.8), with the reason given, if any.
+    public func requestWorkitemCancellation(_ uid: String, reason: DataSet? = nil) async throws {
+        let response = try await execute(.POST, "/workitems/" + Self.component(uid) + "/cancelrequest",
+                                         accept: DICOMwebMediaType.dicomJSON.description, contentType: DICOMwebMediaType.dicomJSON.description,
+                                         body: .bytes(try DICOMJSON.encode([reason ?? DataSet()])))
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// What a subscription is to (PS3.18 11.10): one workitem, every workitem, or those matching a query.
+    public enum WorkitemSubscription: Sendable {
+        case workitem(String)
+        case global
+        case filtered(DICOMwebSearchQuery)
+
+        var path: String {
+            switch self {
+            case .workitem(let uid): "/workitems/" + DICOMwebClient.component(uid)
+            case .global: "/workitems/" + DICOMSOPClass.upsGlobalSubscription
+            case .filtered: "/workitems/" + DICOMSOPClass.upsFilteredGlobalSubscription
+            }
+        }
+    }
+
+    /// Subscribes an AE Title to the events of workitems (PS3.18 11.10); `deletionLock` keeps a workitem until the
+    /// subscriber is told it is completed or canceled.
+    public func subscribe(_ aeTitle: String, to subscription: WorkitemSubscription, deletionLock: Bool = false) async throws {
+        var query = ["deletionlock=" + (deletionLock ? "true" : "false")]
+        // The filter of a filtered global subscription: its matching keys, separated by commas (PS3.18 11.10).
+        if case .filtered(let filter) = subscription, !filter.queryString.isEmpty {
+            query.append("filter=" + filter.queryString.replacingOccurrences(of: "&", with: ","))
+        }
+        let target = subscription.path + "/subscribers/" + Self.component(aeTitle) + "?" + query.joined(separator: "&")
+        let response = try await execute(.POST, target, accept: DICOMwebMediaType.dicomJSON.description)
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// Ends a subscription (PS3.18 11.11).
+    public func unsubscribe(_ aeTitle: String, from subscription: WorkitemSubscription) async throws {
+        let response = try await execute(.DELETE, subscription.path + "/subscribers/" + Self.component(aeTitle),
+                                         accept: DICOMwebMediaType.dicomJSON.description)
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// Stops new workitems from being added to a global subscription, keeping those subscribed to (PS3.18 11.12).
+    public func suspendGlobalSubscription(_ aeTitle: String, filtered: Bool = false) async throws {
+        let subscription: WorkitemSubscription = filtered ? .filtered(DICOMwebSearchQuery()) : .global
+        let response = try await execute(.POST, subscription.path + "/subscribers/" + Self.component(aeTitle) + "/suspend",
+                                         accept: DICOMwebMediaType.dicomJSON.description)
+        try Self.check(response, try await Self.collect(response.body))
+    }
+
+    /// A path segment, its reserved characters escaped.
+    static func component(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?&=#"))) ?? text
+    }
+
     // MARK: Transport
 
     /// The payload of a request.
