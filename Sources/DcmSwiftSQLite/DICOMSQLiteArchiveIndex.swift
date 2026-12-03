@@ -30,6 +30,10 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         sqlite3_busy_timeout(handle, 5_000)
         do {
             try Self.execute(handle, "PRAGMA foreign_keys = ON")
+            // Readers beside the writer, and one sync per checkpoint rather than per instance stored:
+            // a power failure may lose the last commits, never the consistency of the index.
+            try Self.execute(handle, "PRAGMA journal_mode = WAL")
+            try Self.execute(handle, "PRAGMA synchronous = NORMAL")
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_documents (collection TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, attributes BLOB NOT NULL, metadata BLOB NOT NULL, PRIMARY KEY (collection,id))")
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_uids (collection TEXT NOT NULL, id TEXT NOT NULL, tag TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (collection,id,tag,value), FOREIGN KEY (collection,id) REFERENCES archive_documents(collection,id) ON DELETE CASCADE)")
             try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_uids_find ON archive_uids(collection,tag,value,id)")
@@ -211,7 +215,8 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         var constraints: [(String, [String])] = []
         for condition in query.conditions where condition.path.count == 1 && condition.vr == "UI" {
             if case .equals(let values) = condition.constraint, !values.isEmpty {
-                sql += " AND EXISTS (SELECT 1 FROM archive_uids u WHERE u.collection=d.collection AND u.id=d.id AND u.tag=? AND u.value IN ("
+                // By `archive_uids_find`: a correlated EXISTS probes every document of the collection.
+                sql += " AND d.id IN (SELECT u.id FROM archive_uids u WHERE u.collection=? AND u.tag=? AND u.value IN ("
                     + Array(repeating: "?", count: values.count).joined(separator: ",") + "))"
                 constraints.append((condition.path[0], values))
             }
@@ -222,8 +227,9 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         try bind(collection.rawValue, to: statement, at: 1)
         var position: Int32 = 2
         for (tag, values) in constraints {
-            try bind(tag, to: statement, at: position)
-            position += 1
+            try bind(collection.rawValue, to: statement, at: position)
+            try bind(tag, to: statement, at: position + 1)
+            position += 2
             for value in values { try bind(value, to: statement, at: position); position += 1 }
         }
         var found: [DICOMArchiveDocument] = []
