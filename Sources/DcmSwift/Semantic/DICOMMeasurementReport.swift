@@ -1,9 +1,10 @@
 import Foundation
 
 /// A Measurement Report, PS3.16 TID 1500, with Measurement Groups of TID
-/// 1501 (measurements, each inferred from coordinates on an image when
-/// the group has some) and of TID 1410 (measurements of a planar region
-/// of an image): the report most quantitative imaging results use.
+/// 1501 (measurements, each inferred from coordinates on an image, or in
+/// the patient, when the group has some) and of TID 1410 (measurements of
+/// a planar region of an image): the report most quantitative imaging
+/// results use.
 public struct DICOMMeasurementReport: Sendable {
     /// A measurement of TID 300: a concept, a value, and UCUM units.
     public struct Measurement: Sendable {
@@ -39,10 +40,31 @@ public struct DICOMMeasurementReport: Sendable {
         }
     }
 
+    /// Where a group was measured in the patient: coordinates in a Frame of
+    /// Reference (SCOORD3D, PS3.3 C.18.9), such as the ends of a length taken
+    /// in a volume, each measurement inferred from them (TID 320).
+    public struct SpatialRegion: Sendable, Equatable {
+        /// Graphic Type: POINT, MULTIPOINT, POLYLINE, POLYGON, ELLIPSE, or ELLIPSOID.
+        public var graphicType: String
+        /// Graphic Data: x, y and z of each point, in millimeters, in the patient.
+        public var points: [Double]
+        /// Referenced Frame of Reference UID (3006,0024).
+        public var frameOfReferenceUID: String
+
+        public init(graphicType: String, points: [Double], frameOfReferenceUID: String) {
+            self.graphicType = graphicType
+            self.points = points
+            self.frameOfReferenceUID = frameOfReferenceUID
+        }
+    }
+
     /// A Measurement Group of TID 1501, or of TID 1410 when it has a region.
     public struct Group: Sendable {
         /// The coordinates the group was measured at, on an image.
         public var region: Region?
+        /// The coordinates the group was measured at in the patient, when it
+        /// has no region on an image.
+        public var spatialRegion: SpatialRegion?
         /// Tracking Identifier (112039, DCM), human readable.
         public var trackingIdentifier: String
         /// Tracking Unique Identifier (112040, DCM).
@@ -141,8 +163,12 @@ public struct DICOMMeasurementReport: Sendable {
                 items.append(DICOMSRContentItem("HAS CONCEPT MOD", Self.findingSiteConcept, .code(site)))
             }
             items += group.measurements.map {
-                DICOMSRContentItem("CONTAINS", $0.concept, .number($0.value, units: $0.units, qualifier: nil),
-                                   children: group.region.flatMap { $0.isROI ? nil : [Self.coordinates($0, relationship: "INFERRED FROM", concept: Self.path)] } ?? [])
+                var inferred = group.region.flatMap { $0.isROI ? nil : [Self.coordinates($0, relationship: "INFERRED FROM", concept: Self.path)] } ?? []
+                if group.region == nil, let spatial = group.spatialRegion {
+                    inferred = [DICOMSRContentItem("INFERRED FROM", Self.path, .spatialCoordinates3D(
+                        graphicType: spatial.graphicType, points: spatial.points, frameOfReferenceUID: spatial.frameOfReferenceUID))]
+                }
+                return DICOMSRContentItem("CONTAINS", $0.concept, .number($0.value, units: $0.units, qualifier: nil), children: inferred)
             }
             return DICOMSRContentItem("CONTAINS", Self.measurementGroup, .container(continuity: "SEPARATE"), children: items)
         }))
@@ -183,9 +209,13 @@ public struct DICOMMeasurementReport: Sendable {
                              finding: code(group.children(named: Self.findingConcept).first),
                              findingSite: code(group.children(named: Self.findingSiteConcept).first), measurements: measurements)
             // The region of the group, else the coordinates its first measurement is inferred from.
+            let inferred = group.children.filter { if case .number = $0.value { return true } else { return false } }.flatMap(\.children)
             made.region = group.children(named: Self.imageRegion).lazy.compactMap { Self.region(of: $0, isROI: true) }.first
-                ?? group.children.lazy.filter { if case .number = $0.value { return true } else { return false } }
-                    .flatMap(\.children).compactMap { Self.region(of: $0, isROI: false) }.first
+                ?? inferred.lazy.compactMap { Self.region(of: $0, isROI: false) }.first
+            made.spatialRegion = inferred.lazy.compactMap { item -> SpatialRegion? in
+                guard case .spatialCoordinates3D(let type, let points, let frame) = item.value else { return nil }
+                return SpatialRegion(graphicType: type, points: points, frameOfReferenceUID: frame)
+            }.first
             return made
         }
     }

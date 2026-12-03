@@ -66,6 +66,34 @@ final class DcmSwiftStructuredReportTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(groups[1].children.last).children.isEmpty)
     }
 
+    func testALengthMeasuredInThePatientIsInferredFromItsCoordinatesIn3D() throws {
+        let image = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        let mm = DICOMCode("mm", scheme: "UCUM", meaning: "mm")
+        let length = DICOMCode("410668003", scheme: "SCT", meaning: "Length")
+        var line = DICOMMeasurementReport.Group(trackingIdentifier: "Distance 1", measurements: [.init(concept: length, value: 13, units: mm)])
+        line.spatialRegion = .init(graphicType: "POLYLINE", points: [1, 2, -3.5, 6, 14, -3.5], frameOfReferenceUID: "1.2.826.0.1.3680043.10.1.9")
+        let report = DICOMMeasurementReport(procedure: DICOMCode("77477000", scheme: "SCT", meaning: "CT"), observerName: "Doe^John", groups: [line])
+        let dataSet = report.document().dataSet(context: image)
+        XCTAssertEqual(dataSet.string(forTag: "SOPClassUID"), DICOMStructuredReport.comprehensive3DSR)
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+
+        let document = try XCTUnwrap(DICOMStructuredReport(dataSet: dataSet))
+        let read = try XCTUnwrap(DICOMMeasurementReport(document: document))
+        XCTAssertEqual(read.groups.map(\.spatialRegion), [line.spatialRegion])
+        XCTAssertNil(read.groups.first?.region)
+        XCTAssertEqual(read.groups.first?.measurements.first?.value, 13)
+        let number = try XCTUnwrap(document.root.children.last?.children.first?.children.last)
+        XCTAssertEqual(number.children.map(\.relationship), ["INFERRED FROM"])
+        XCTAssertEqual(number.children.first?.value.valueType, "SCOORD3D")
+        // A region on an image is kept rather than one in the patient.
+        var both = line
+        both.region = .init(graphicType: "POLYLINE", points: [1, 1, 2, 2],
+                            image: DICOMSRReference(sopClassUID: DcmSwiftIODValidationTests.secondaryCapture, sopInstanceUID: "1.2.3"), isROI: false)
+        let kept = DICOMMeasurementReport(procedure: report.procedure, observerName: "", groups: [both]).document()
+        XCTAssertEqual(kept.root.children.last?.children.first?.children.last?.children.first?.value.valueType, "SCOORD")
+    }
+
     func testEveryValueTypeRoundTrips() throws {
         let concept = DICOMCode("121071", scheme: "DCM", meaning: "Finding")
         let image = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUID: "1.2.3", frames: [2])
