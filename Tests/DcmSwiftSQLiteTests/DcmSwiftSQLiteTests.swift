@@ -189,5 +189,10 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         XCTAssertEqual(quoted.map(\.id), ["s7"])
         let none = try await index.documents(in: .unifiedProcedureSteps, metadata: "missing", oneOf: ["x"])
         XCTAssertTrue(none.isEmpty)
+        let identifiers = try await index.identifiers(in: .unifiedProcedureSteps, metadata: "workitem")
+        XCTAssertEqual(identifiers.count, 50)
+        XCTAssertEqual(identifiers["s12"], "w2")
+        let missing = try await index.identifiers(in: .unifiedProcedureSteps, metadata: "missing")
+        XCTAssertEqual(missing["s3"], "")
     }
 }

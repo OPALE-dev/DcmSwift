@@ -381,6 +381,22 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
+    /// The identifiers of a collection with one value of their metadata, read without decoding
+    /// the documents: an application compares them with its own records at launch.
+    public func identifiers(in collection: DICOMArchiveCollection, metadata key: String) throws -> [String: String] {
+        let path = "$.\"" + key.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let statement = try prepare("SELECT id, json_extract(CAST(metadata AS TEXT), ?) FROM archive_documents WHERE collection=?")
+        defer { sqlite3_finalize(statement) }
+        try bind(path, to: statement, at: 1)
+        try bind(collection.rawValue, to: statement, at: 2)
+        var found: [String: String] = [:]
+        while try step(statement) == SQLITE_ROW {
+            guard let id = sqlite3_column_text(statement, 0) else { continue }
+            found[String(cString: id)] = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
+        }
+        return found
+    }
+
     public func documents(in collection: DICOMArchiveCollection, metadata key: String,
                           oneOf values: Set<String>) throws -> [DICOMArchiveDocument] {
         guard !values.isEmpty else { return [] }
