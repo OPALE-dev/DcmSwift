@@ -108,16 +108,34 @@ extension DICOMSegmentation {
         public let description: String
     }
 
-    /// A BINARY Segmentation of single-frame source images of one series
-    /// and geometry. `masks[segment][image]` is the mask of a segment on a
-    /// source image, row by row, or nil when the segment is absent there;
-    /// segments are numbered from 1 in the order given. Frames are ordered
-    /// by segment, then by image.
+    /// A BINARY Segmentation of source images of one series and geometry.
+    /// `masks[segment][image]` is the mask of a segment on a source image,
+    /// row by row, or nil when the segment is absent there; segments are
+    /// numbered from 1 in the order given. Frames are ordered by segment,
+    /// then by image.
+    ///
+    /// - Parameter sourceFrames: when the sources are frames of multi-frame
+    ///   images, the frame of each, from 0: its plane is read from the
+    ///   functional groups (PS3.3 C.7.6.16) and its Referenced Frame Number
+    ///   given (C.7.6.1.1.2). Nil for single-frame images.
     public static func binary(
-        sources: [DataSet], segments: [SegmentDescription], masks: [[[Bool]?]],
+        sources: [DataSet], sourceFrames: [Int]? = nil, segments: [SegmentDescription], masks: [[[Bool]?]],
         seriesNumber: Int = 1, instanceNumber: Int = 1, contentLabel: String = "SEGMENTATION"
     ) throws -> DataSet {
         guard let first = sources.first else { throw MakingError(description: "no source image") }
+        if let sourceFrames, sourceFrames.count != sources.count {
+            throw MakingError(description: "one frame per source image is needed")
+        }
+        let geometries = sourceFrames.map { frames in sources.indices.map { DICOMImageGeometry(dataset: sources[$0], frame: frames[$0]) } }
+        if let geometries, geometries.contains(where: { $0 == nil }) {
+            throw MakingError(description: "a source frame lacks its plane")
+        }
+        let decimal = { (value: Double) -> String in
+            var text = String(format: "%.6f", value)
+            while text.contains("."), text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+            return text == "-0" ? "0" : text
+        }
         let rows = first.element(forTagName: "Rows")?.decodedNumbers.first.map { Int($0) } ?? 0
         let columns = first.element(forTagName: "Columns")?.decodedNumbers.first.map { Int($0) } ?? 0
         guard rows > 0, columns > 0, masks.count == segments.count,
@@ -197,6 +215,19 @@ extension DICOMSegmentation {
         })
         // Shared Functional Groups: geometry of the sources.
         builder.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            if let geometry = geometries?.first ?? nil {
+                let thickness = DICOMFunctionalGroups(dataSet: first)
+                    .numbers("SliceThickness", in: "PixelMeasuresSequence", frame: sourceFrames?.first ?? 0)?.values.first
+                builder.sequence("PixelMeasuresSequence", in: shared, items: [{ item in
+                    builder.set("PixelSpacing", [geometry.rowSpacing, geometry.columnSpacing].map(decimal), in: item)
+                    builder.set("SliceThickness", thickness.map(decimal) ?? first.element(forTagName: "SliceThickness")?.textValues?.first ?? "1",
+                                in: item)
+                }])
+                builder.sequence("PlaneOrientationSequence", in: shared, items: [{ item in
+                    builder.set("ImageOrientationPatient", (geometry.plane.row + geometry.plane.column).map(decimal), in: item)
+                }])
+                return
+            }
             builder.sequence("PixelMeasuresSequence", in: shared, items: [{ item in
                 builder.set("PixelSpacing", first.element(forTagName: "PixelSpacing")?.textValues ?? ["1", "1"], in: item)
                 builder.set("SliceThickness", first.element(forTagName: "SliceThickness")?.textValues?.first ?? "1", in: item)
@@ -207,7 +238,10 @@ extension DICOMSegmentation {
             }])
         }])
         // Positions, for the dimension index of each frame.
-        let positions = sources.map { $0.element(forTagName: "ImagePositionPatient")?.textValues ?? ["0", "0", "0"] }
+        let positions = sources.indices.map { index -> [String] in
+            if let geometry = geometries?[index] { return geometry.plane.position.map(decimal) }
+            return sources[index].element(forTagName: "ImagePositionPatient")?.textValues ?? ["0", "0", "0"]
+        }
         let distinct = Array(Set(positions.map { $0.joined(separator: "\\") })).sorted {
             let a = $0.split(separator: "\\").last.flatMap { Double($0) } ?? 0
             let b = $1.split(separator: "\\").last.flatMap { Double($0) } ?? 0
@@ -221,6 +255,7 @@ extension DICOMSegmentation {
                     builder.sequence("SourceImageSequence", in: derivation, items: [{ reference in
                         builder.set("ReferencedSOPClassUID", source.string(forTag: "SOPClassUID") ?? "", in: reference)
                         builder.set("ReferencedSOPInstanceUID", source.string(forTag: "SOPInstanceUID") ?? "", in: reference)
+                        if let sourceFrames { builder.set("ReferencedFrameNumber", String(sourceFrames[frame.image] + 1), in: reference) }
                         builder.code("PurposeOfReferenceCodeSequence", DICOMCode(
                             "121322", scheme: "DCM", meaning: "Source image for image processing operation"), in: reference)
                         // The mask has the pixels of the source image.
@@ -245,7 +280,10 @@ extension DICOMSegmentation {
         // Common Instance Reference: the source series.
         builder.sequence("ReferencedSeriesSequence", items: [{ series in
             builder.set("SeriesInstanceUID", first.string(forTag: "SeriesInstanceUID") ?? "", in: series)
-            builder.sequence("ReferencedInstanceSequence", in: series, items: sources.map { source in
+            // Each instance once, whatever frames of it are sources.
+            var seen: Set<String> = []
+            let instances = sources.filter { seen.insert($0.string(forTag: "SOPInstanceUID") ?? "").inserted }
+            builder.sequence("ReferencedInstanceSequence", in: series, items: instances.map { source in
                 { reference in
                     builder.set("ReferencedSOPClassUID", source.string(forTag: "SOPClassUID") ?? "", in: reference)
                     builder.set("ReferencedSOPInstanceUID", source.string(forTag: "SOPInstanceUID") ?? "", in: reference)

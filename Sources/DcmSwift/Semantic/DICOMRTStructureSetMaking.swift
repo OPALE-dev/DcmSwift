@@ -87,10 +87,17 @@ extension DICOMRTStructureSet {
     /// series and Frame of Reference: on each image, the CLOSED_PLANAR
     /// contours of the pixels of the ROI, in the patient, with the image
     /// they were drawn on. ROIs are numbered from 1 in the order given.
-    public static func make(sources: [DataSet], rois: [ROIDescription], label: String = "ROIS",
+    ///
+    /// - Parameter sourceFrames: when the sources are frames of multi-frame
+    ///   images, the frame of each, from 0: placed by its functional groups
+    ///   and referenced with its Referenced Frame Number (C.8.8.5.3).
+    public static func make(sources: [DataSet], sourceFrames: [Int]? = nil, rois: [ROIDescription], label: String = "ROIS",
                             seriesNumber: Int = 1, instanceNumber: Int = 1) throws -> DataSet {
         guard let first = sources.first else { throw MakingError(description: "no source image") }
-        let geometries = sources.map { DICOMImageGeometry(dataset: $0) }
+        if let sourceFrames, sourceFrames.count != sources.count {
+            throw MakingError(description: "one frame per source image is needed")
+        }
+        let geometries = sources.indices.map { DICOMImageGeometry(dataset: sources[$0], frame: sourceFrames?[$0] ?? 0) }
         guard let frameOfReference = first.string(forTag: "FrameOfReferenceUID"), !frameOfReference.isEmpty else {
             throw MakingError(description: "the source images have no Frame of Reference")
         }
@@ -135,9 +142,11 @@ extension DICOMRTStructureSet {
         builder.set("StructureSetLabel", String(label.prefix(16)))
         builder.set("StructureSetDate", day)
         builder.set("StructureSetTime", time)
-        let image = { (item: DataItem, source: DataSet) in
+        let image = { (item: DataItem, index: Int) in
+            let source = sources[index]
             builder.set("ReferencedSOPClassUID", source.string(forTag: "SOPClassUID") ?? "", in: item)
             builder.set("ReferencedSOPInstanceUID", source.string(forTag: "SOPInstanceUID") ?? "", in: item)
+            if let sourceFrames { builder.set("ReferencedFrameNumber", String(sourceFrames[index] + 1), in: item) }
         }
         builder.sequence("ReferencedFrameOfReferenceSequence", items: [{ frame in
             builder.set("FrameOfReferenceUID", frameOfReference, in: frame)
@@ -147,7 +156,7 @@ extension DICOMRTStructureSet {
                 builder.set("ReferencedSOPInstanceUID", first.string(forTag: "StudyInstanceUID") ?? "", in: study)
                 builder.sequence("RTReferencedSeriesSequence", in: study, items: [{ series in
                     builder.set("SeriesInstanceUID", first.string(forTag: "SeriesInstanceUID") ?? "", in: series)
-                    builder.sequence("ContourImageSequence", in: series, items: sources.map { source in { image($0, source) } })
+                    builder.sequence("ContourImageSequence", in: series, items: sources.indices.map { index in { image($0, index) } })
                 }])
             }])
         }])
@@ -172,7 +181,7 @@ extension DICOMRTStructureSet {
                 if let color = roi.color { builder.set("ROIDisplayColor", [String(color.red), String(color.green), String(color.blue)], in: item) }
                 builder.sequence("ContourSequence", in: item, items: contours[index].map { contour in
                     { shape in
-                        builder.sequence("ContourImageSequence", in: shape, items: [{ image($0, sources[contour.image]) }])
+                        builder.sequence("ContourImageSequence", in: shape, items: [{ image($0, contour.image) }])
                         builder.set("ContourGeometricType", "CLOSED_PLANAR", in: shape)
                         builder.set("NumberOfContourPoints", String(contour.points.count), in: shape)
                         builder.set("ContourData", contour.points.flatMap { $0.map(number) }, in: shape)

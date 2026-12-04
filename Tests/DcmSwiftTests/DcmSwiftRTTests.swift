@@ -188,6 +188,57 @@ final class DcmSwiftRTTests: XCTestCase {
         }
     }
 
+    /// An Enhanced CT of three frames 3 mm apart, placed by their functional groups only.
+    private func enhanced() -> DataSet {
+        let builder = DICOMDataSetBuilder()
+        builder.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.2.1")
+        builder.set("SOPInstanceUID", "1.2.826.0.1.3680043.10.7.9")
+        builder.set("SeriesInstanceUID", "1.2.826.0.1.3680043.10.7")
+        builder.set("StudyInstanceUID", "1.2.826.0.1.3680043.10.6")
+        builder.set("FrameOfReferenceUID", "1.2.826.0.1.3680043.10.8")
+        builder.set("PatientName", "Doe^Jane")
+        builder.set("Rows", UInt16(6), vr: .US)
+        builder.set("Columns", UInt16(8), vr: .US)
+        builder.set("NumberOfFrames", "3")
+        builder.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            builder.sequence("PixelMeasuresSequence", in: shared, items: [{ builder.set("PixelSpacing", ["2", "2"], in: $0)
+                builder.set("SliceThickness", "3", in: $0) }])
+            builder.sequence("PlaneOrientationSequence", in: shared, items: [{ builder.set("ImageOrientationPatient", ["1", "0", "0", "0", "1", "0"], in: $0) }])
+        }])
+        builder.sequence("PerFrameFunctionalGroupsSequence", items: (0..<3).map { index in
+            { group in
+                builder.sequence("PlanePositionSequence", in: group, items: [{ builder.set("ImagePositionPatient", ["10", "20", String(30 + index * 3)], in: $0) }])
+            }
+        })
+        return builder.finish()
+    }
+
+    func testObjectsMadeOnTheFramesOfAMultiFrameImage() throws {
+        let image = enhanced()
+        func mask(_ inside: (Int, Int) -> Bool) -> [Bool] { (0..<48).map { inside($0 % 8, $0 / 8) } }
+        let box = mask { (2...4).contains($0) && (1...2).contains($1) }
+        // Its last two frames, each a source.
+        let set = try XCTUnwrap(DICOMRTStructureSet(dataSet: try DICOMRTStructureSet.make(
+            sources: [image, image], sourceFrames: [1, 2], rois: [.init(name: "Box", masks: [box, box])])))
+        XCTAssertEqual(set.rois[0].contours.map { $0.points[0].z }.sorted(), [33, 36])
+        XCTAssertThrowsError(try DICOMRTStructureSet.make(sources: [image], sourceFrames: [0, 1], rois: [.init(name: "x", masks: [box])]))
+
+        let made = try DICOMSegmentation.binary(sources: [image, image], sourceFrames: [1, 2],
+                                                segments: [.init(label: "Box", category: DICOMCode("T-D0050", scheme: "SRT", meaning: "Tissue"),
+                                                                 type: DICOMCode("T-D0050", scheme: "SRT", meaning: "Tissue"))],
+                                                masks: [[box, box]])
+        let segmentation = try XCTUnwrap(DICOMSegmentation(dataSet: made))
+        XCTAssertEqual(segmentation.frames.map { $0.position.last }, [33, 36])
+        XCTAssertEqual(segmentation.frames.map { $0.sourceImages.first?.frames ?? [] }, [[2], [3]])
+        XCTAssertEqual(segmentation.frames.map { $0.sourceImages.first?.sopInstanceUID }, ["1.2.826.0.1.3680043.10.7.9", "1.2.826.0.1.3680043.10.7.9"])
+        let references = (made.element(forTagName: "ReferencedSeriesSequence") as? DataSequence)?.items.first?
+            .element(withName: "ReferencedInstanceSequence") as? DataSequence
+        XCTAssertEqual(references?.items.count, 1)
+        let geometry = try XCTUnwrap(DICOMImageGeometry(dataset: made, frame: 1))
+        XCTAssertEqual(geometry.plane.position, [10, 20, 36])
+        XCTAssertEqual(geometry.rowSpacing, 2)
+    }
+
     func testTheContoursOfAMask() {
         func mask(_ inside: (Int, Int) -> Bool) -> [Bool] { (0..<48).map { inside($0 % 8, $0 / 8) } }
         // A rectangle: its four corners, half a pixel around its pixels.
