@@ -477,6 +477,78 @@ public struct DICOMRTDoseGrid: Sendable {
     /// The highest dose of the grid.
     public var maximum: Double { values.max() ?? 0 }
 
+    /// The grid carried into another Frame of Reference, as a Spatial
+    /// Registration or a Deformable Spatial Registration relates them
+    /// (PS3.3 C.20.2, C.20.3): a grid along the axes of the patient that
+    /// holds the corners of this one where they are carried, its smallest
+    /// spacing along each axis, and the dose of each of its voxels read here at the point
+    /// it comes from; 0 where that point is outside this grid or nowhere.
+    ///
+    /// - Parameters:
+    ///   - carried: where a point of this grid lies in the other Frame of
+    ///     Reference; nil where it is carried nowhere.
+    ///   - back: the point of this grid a point of the other comes from.
+    /// - Returns: nil when no corner is carried, or for more than 2048
+    ///   voxels along a side.
+    public func resampled(carried: ([Double]) -> [Double]?, back: ([Double]) -> [Double]?) -> DICOMRTDoseGrid? {
+        guard columns > 0, rows > 0, frames > 0, let nearest = frameDistances.min(), let furthest = frameDistances.max() else { return nil }
+        // The corners of the grid, and its center for a grid whose corners are carried nowhere.
+        var points: [[Double]] = []
+        for column in [0.0, Double(columns - 1)] {
+            for row in [0.0, Double(rows - 1)] {
+                for distance in [nearest, furthest] {
+                    let along = column * columnSpacing, across = row * rowSpacing
+                    points.append((0..<3).map { axis -> Double in
+                        let inPlane: Double = rowDirection[axis] * along + columnDirection[axis] * across
+                        return position[axis] + inPlane + normal[axis] * distance
+                    })
+                }
+            }
+        }
+        points.append((0..<3).map { (points[0][$0] + points[7][$0]) / 2 })
+        let placed = points.compactMap(carried)
+        guard !placed.isEmpty else { return nil }
+        let gaps = zip(frameDistances.sorted().dropFirst(), frameDistances.sorted()).map { $0 - $1 }.filter { $0 > 1e-6 }
+        // Its axes are not those of this grid: the smallest spacing along each.
+        let step = min(columnSpacing, rowSpacing, gaps.min() ?? .infinity)
+        let spacing = [step, step, step]
+        let low = (0..<3).map { axis in placed.map { $0[axis] }.min()! }
+        let high = (0..<3).map { axis in placed.map { $0[axis] }.max()! }
+        let counts = (0..<3).map { Int(((high[$0] - low[$0]) / spacing[$0]).rounded(.up)) + 1 }
+        guard counts.allSatisfy({ $0 <= 2048 }) else { return nil }
+        var values = [Double](repeating: 0, count: counts[0] * counts[1] * counts[2])
+        for frame in 0..<counts[2] {
+            for row in 0..<counts[1] {
+                for column in 0..<counts[0] {
+                    let point = [low[0] + Double(column) * spacing[0], low[1] + Double(row) * spacing[1], low[2] + Double(frame) * spacing[2]]
+                    guard let source = back(point), let value = dose(at: source) else { continue }
+                    values[(frame * counts[1] + row) * counts[0] + column] = value
+                }
+            }
+        }
+        return DICOMRTDoseGrid(columns: counts[0], rows: counts[1], frames: counts[2], units: units, position: low,
+                               rowDirection: [1, 0, 0], columnDirection: [0, 1, 0], normal: [0, 0, 1],
+                               rowSpacing: spacing[1], columnSpacing: spacing[0],
+                               frameDistances: (0..<counts[2]).map { Double($0) * spacing[2] }, values: values)
+    }
+
+    private init(columns: Int, rows: Int, frames: Int, units: String, position: [Double], rowDirection: [Double],
+                 columnDirection: [Double], normal: [Double], rowSpacing: Double, columnSpacing: Double,
+                 frameDistances: [Double], values: [Double]) {
+        self.columns = columns
+        self.rows = rows
+        self.frames = frames
+        self.units = units
+        self.position = position
+        self.rowDirection = rowDirection
+        self.columnDirection = columnDirection
+        self.normal = normal
+        self.rowSpacing = rowSpacing
+        self.columnSpacing = columnSpacing
+        self.frameDistances = frameDistances
+        self.values = values
+    }
+
     /// The grid as a volume: its frames in the order of their distances
     /// along its normal (Grid Frame Offset Vector, C.8.8.3.2), the first at
     /// the lowest, and evenly apart by the smallest gap between two of

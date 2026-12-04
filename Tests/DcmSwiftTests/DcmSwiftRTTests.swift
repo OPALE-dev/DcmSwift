@@ -273,6 +273,29 @@ final class DcmSwiftRTTests: XCTestCase {
         XCTAssertNil(try doseGrid(offsets: "0", frames: 1).volume())
     }
 
+    func testTheDoseGridIsCarriedIntoAnotherFrameOfReference() throws {
+        let grid = try doseGrid(offsets: "0\\4")
+        // Carried 5 mm along x: the same doses 5 mm further.
+        let moved = try XCTUnwrap(grid.resampled(carried: { [$0[0] + 5, $0[1], $0[2]] }, back: { [$0[0] - 5, $0[1], $0[2]] }))
+        // Its smallest spacing, 2 mm, along each axis: the frames 4 mm apart sampled every 2.
+        XCTAssertEqual([moved.columns, moved.rows, moved.frames], [3, 2, 3])
+        XCTAssertEqual(moved.position, [15, 20, 30])
+        XCTAssertEqual(moved.frameDistances, [0, 2, 4])
+        for point in [[10.0, 20, 30], [14, 22, 30], [11, 21, 32]] {
+            XCTAssertEqual(try XCTUnwrap(moved.dose(at: [point[0] + 5, point[1], point[2]])), try XCTUnwrap(grid.dose(at: point)), accuracy: 1e-9)
+        }
+        // A sagittal grid carried as it is: along the axes, its doses at the same points.
+        let sagittal = try doseGrid(offsets: "0\\4", orientation: "0\\1\\0\\0\\0\\-1")
+        let axial = try XCTUnwrap(sagittal.resampled(carried: { $0 }, back: { $0 }))
+        XCTAssertEqual(axial.normal, [0, 0, 1])
+        XCTAssertEqual(try XCTUnwrap(axial.dose(at: [10, 24, 28])), 10, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(axial.dose(at: [6, 22, 30])), 22, accuracy: 1e-9)
+        // Where the point comes from nowhere, no dose: 0.
+        let none = try XCTUnwrap(grid.resampled(carried: { $0 }, back: { _ in nil }))
+        XCTAssertEqual(none.maximum, 0)
+        XCTAssertNil(grid.resampled(carried: { _ in nil }, back: { $0 }))
+    }
+
     func testDoseGridIsSampledInThePatient() throws {
         let grid = try doseGrid(offsets: "0\\4")
         XCTAssertEqual(grid.frameDistances, [0, 4])
