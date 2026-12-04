@@ -375,42 +375,61 @@ extension DICOMVolume {
         return sections
     }
 
-    /// Points along a band of dense voxels seen across the slices, such as a
-    /// dental arch: the voxels at or above a threshold in any of the slices
-    /// given, grouped by their angle around the center of them all, in as
-    /// many sectors; the center of each sector that holds enough of them, in
-    /// order of angle, from the end of the widest gap between sectors. The
-    /// points lie on the middle slice of those given.
+    /// Points along a band of dense voxels seen across the sections of an
+    /// axis, such as a dental arch: the voxels at or above a threshold in
+    /// any of the sections given, grouped by their angle around the center
+    /// of them all, in as many sectors; the center of each sector that holds
+    /// enough of them, in order of angle, from the end of the widest gap
+    /// between sectors. The points lie on the middle section of those given.
     ///
-    /// - Parameter slices: the slices looked through.
+    /// - Parameter axis: the axis the sections are orthogonal to: the slices
+    ///   by default, the rows or the columns for a stack acquired across the band.
+    /// - Parameter slices: the sections looked through, by their index along `axis`.
     /// - Parameter threshold: the least value of a dense voxel.
     /// - Parameter sectors: how many sectors the turn is cut into, at least 4.
     /// - Parameter minimumVoxels: the least a sector holds to give a point.
     /// - Returns: x, y and z of each point, in millimeters; empty without dense voxels.
-    public func angularCenterline(slices: ClosedRange<Int>, threshold: Float, sectors: Int = 24,
+    public func angularCenterline(along axis: Axis = .slice, slices: ClosedRange<Int>, threshold: Float, sectors: Int = 24,
                                   minimumVoxels: Int = 4) -> [[Double]] {
-        let range = max(0, slices.lowerBound)...min(depth - 1, max(0, slices.upperBound))
+        let count = count(along: axis)
+        guard count > 0 else { return [] }
+        let range = max(0, slices.lowerBound)...min(count - 1, max(0, slices.upperBound))
         let sectors = max(4, sectors)
-        var dense = [Bool](repeating: false, count: rows * columns)
+        // The two directions of a section, by voxel index: (size, stride, spacing, direction).
+        let normal = first.plane.normal
+        typealias Direction = (size: Int, stride: Int, spacing: Double, vector: [Double])
+        let column: Direction = (columns, 1, first.columnSpacing, first.plane.row)
+        let row: Direction = (rows, columns, first.rowSpacing, first.plane.column)
+        let slice: Direction = (depth, rows * columns, sliceSpacing, normal)
+        let (u, v, w): (Direction, Direction, Direction) = switch axis {
+        case .slice: (column, row, slice)
+        case .row: (column, slice, row)
+        case .column: (row, slice, column)
+        }
+        var dense = [Bool](repeating: false, count: u.size * v.size)
         values.withUnsafeBufferPointer { voxels in
-            for slice in range {
-                let start = slice * rows * columns
-                for pixel in 0..<(rows * columns) where !dense[pixel] && voxels[start + pixel] >= threshold { dense[pixel] = true }
+            for section in range {
+                for b in 0..<v.size {
+                    let start = section * w.stride + b * v.stride
+                    for a in 0..<u.size where !dense[b * u.size + a] && voxels[start + a * u.stride] >= threshold {
+                        dense[b * u.size + a] = true
+                    }
+                }
             }
         }
-        var sumColumn = 0.0, sumRow = 0.0, count = 0
+        var sumA = 0.0, sumB = 0.0, total = 0
         for pixel in dense.indices where dense[pixel] {
-            sumColumn += Double(pixel % columns); sumRow += Double(pixel / columns); count += 1
+            sumA += Double(pixel % u.size); sumB += Double(pixel / u.size); total += 1
         }
-        guard count > 0 else { return [] }
-        let center = (column: sumColumn / Double(count), row: sumRow / Double(count))
-        var sums = [(column: Double, row: Double, count: Int)](repeating: (0, 0, 0), count: sectors)
+        guard total > 0 else { return [] }
+        let center = (a: sumA / Double(total), b: sumB / Double(total))
+        var sums = [(a: Double, b: Double, count: Int)](repeating: (0, 0, 0), count: sectors)
         for pixel in dense.indices where dense[pixel] {
-            let column = Double(pixel % columns), row = Double(pixel / columns)
+            let a = Double(pixel % u.size), b = Double(pixel / u.size)
             // In millimeters: the angles of a band are those of the patient.
-            let angle = atan2((row - center.row) * first.rowSpacing, (column - center.column) * first.columnSpacing)
+            let angle = atan2((b - center.b) * v.spacing, (a - center.a) * u.spacing)
             let sector = min(sectors - 1, Int((angle + .pi) / (2 * .pi) * Double(sectors)))
-            sums[sector].column += column; sums[sector].row += row; sums[sector].count += 1
+            sums[sector].a += a; sums[sector].b += b; sums[sector].count += 1
         }
         let full = sums.indices.filter { sums[$0].count >= max(1, minimumVoxels) }
         guard !full.isEmpty else { return [] }
@@ -423,11 +442,15 @@ extension DICOMVolume {
         }
         let ordered = (0..<full.count).map { full[($0 + startAt) % full.count] }
         let middle = Double(range.lowerBound + range.upperBound) / 2
-        let normal = first.plane.normal
+        let origin = first.plane.position
         return ordered.map { sector in
             let sum = sums[sector]
-            let inPlane = first.patientPosition(of: .init(column: sum.column / Double(sum.count), row: sum.row / Double(sum.count)))
-            return (0..<3).map { inPlane[$0] + normal[$0] * middle * sliceSpacing }
+            let a = sum.a / Double(sum.count), b = sum.b / Double(sum.count)
+            let (da, db, dw) = (a * u.spacing, b * v.spacing, middle * w.spacing)
+            return (0..<3).map { (axis: Int) -> Double in
+                let inPlane: Double = u.vector[axis] * da + v.vector[axis] * db
+                return origin[axis] + inPlane + w.vector[axis] * dw
+            }
         }
     }
 }

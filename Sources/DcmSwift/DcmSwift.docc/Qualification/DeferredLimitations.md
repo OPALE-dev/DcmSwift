@@ -75,7 +75,8 @@ conformance without that evidence.
   reformation that turns the rows with the curve); its columns are spaced
   along the curve, so lengths measured across columns away from the curve are
   not those of the patient. `angularCenterline` needs a band seen around its
-  center, as a dental arch is, and a threshold given by the caller.
+  center, as a dental arch is, and a threshold given by the caller; it looks
+  through the sections of one axis of the stack, not through planes turned.
 - JPEG XL decodes and encodes through the vendored libjxl 0.12.0. A reliable,
   high-performance Swift implementation remains future work. Reliable,
   high-performance Swift implementations of JPEG 2000 and HTJ2K are also a

@@ -58,6 +58,20 @@ public struct DICOMMeasurementReport: Sendable {
         }
     }
 
+    /// Coordinates a group holds in the patient for themselves (TID 1501,
+    /// row 10e: SCOORD3D contained by the group), not inferred by a
+    /// measurement: such as the path of a curve drawn in a volume.
+    public struct SpatialContent: Sendable, Equatable {
+        /// The concept of the coordinates, such as (121055, DCM, "Path").
+        public var concept: DICOMCode
+        public var region: SpatialRegion
+
+        public init(concept: DICOMCode, region: SpatialRegion) {
+            self.concept = concept
+            self.region = region
+        }
+    }
+
     /// A Measurement Group of TID 1501, or of TID 1410 when it has a region.
     public struct Group: Sendable {
         /// The coordinates the group was measured at, on an image.
@@ -73,7 +87,11 @@ public struct DICOMMeasurementReport: Sendable {
         public var finding: DICOMCode?
         /// Finding Site (363698007, SCT).
         public var findingSite: DICOMCode?
+        /// Laterality (272741003, SCT) of the finding site, written only with one.
+        public var laterality: DICOMCode?
         public var measurements: [Measurement]
+        /// Coordinates in the patient the group contains, after its measurements.
+        public var spatialContent: [SpatialContent] = []
 
         /// A new Tracking Unique Identifier is made when none is given.
         public init(trackingIdentifier: String, trackingUID: String? = nil,
@@ -117,6 +135,7 @@ public struct DICOMMeasurementReport: Sendable {
     static let trackingUIDConcept = DICOMCode("112040", scheme: "DCM", meaning: "Tracking Unique Identifier")
     static let findingConcept = DICOMCode("121071", scheme: "DCM", meaning: "Finding")
     static let findingSiteConcept = DICOMCode("363698007", scheme: "SCT", meaning: "Finding Site")
+    static let lateralityConcept = DICOMCode("272741003", scheme: "SCT", meaning: "Laterality")
     static let imageRegion = DICOMCode("111030", scheme: "DCM", meaning: "Image Region")
     static let path = DICOMCode("121055", scheme: "DCM", meaning: "Path")
 
@@ -160,7 +179,8 @@ public struct DICOMMeasurementReport: Sendable {
                 items.append(DICOMSRContentItem("CONTAINS", Self.findingConcept, .code(finding)))
             }
             if let site = group.findingSite {
-                items.append(DICOMSRContentItem("HAS CONCEPT MOD", Self.findingSiteConcept, .code(site)))
+                let laterality = group.laterality.map { [DICOMSRContentItem("HAS CONCEPT MOD", Self.lateralityConcept, .code($0))] } ?? []
+                items.append(DICOMSRContentItem("HAS CONCEPT MOD", Self.findingSiteConcept, .code(site), children: laterality))
             }
             items += group.measurements.map {
                 var inferred = group.region.flatMap { $0.isROI ? nil : [Self.coordinates($0, relationship: "INFERRED FROM", concept: Self.path)] } ?? []
@@ -169,6 +189,10 @@ public struct DICOMMeasurementReport: Sendable {
                         graphicType: spatial.graphicType, points: spatial.points, frameOfReferenceUID: spatial.frameOfReferenceUID))]
                 }
                 return DICOMSRContentItem("CONTAINS", $0.concept, .number($0.value, units: $0.units, qualifier: nil), children: inferred)
+            }
+            items += group.spatialContent.map {
+                DICOMSRContentItem("CONTAINS", $0.concept, .spatialCoordinates3D(
+                    graphicType: $0.region.graphicType, points: $0.region.points, frameOfReferenceUID: $0.region.frameOfReferenceUID))
             }
             return DICOMSRContentItem("CONTAINS", Self.measurementGroup, .container(continuity: "SEPARATE"), children: items)
         }))
@@ -205,9 +229,15 @@ public struct DICOMMeasurementReport: Sendable {
                 guard let concept = item.conceptName, case .number(let value?, let units?, _) = item.value else { return nil }
                 return Measurement(concept: concept, value: value, units: units)
             }
+            let site = group.children(named: Self.findingSiteConcept).first
             var made = Group(trackingIdentifier: identifier, trackingUID: uid,
                              finding: code(group.children(named: Self.findingConcept).first),
-                             findingSite: code(group.children(named: Self.findingSiteConcept).first), measurements: measurements)
+                             findingSite: code(site), measurements: measurements)
+            made.laterality = code(site?.children(named: Self.lateralityConcept).first)
+            made.spatialContent = group.children.compactMap { item -> SpatialContent? in
+                guard let concept = item.conceptName, case .spatialCoordinates3D(let type, let points, let frame) = item.value else { return nil }
+                return SpatialContent(concept: concept, region: SpatialRegion(graphicType: type, points: points, frameOfReferenceUID: frame))
+            }
             // The region of the group, else the coordinates its first measurement is inferred from.
             let inferred = group.children.filter { if case .number = $0.value { return true } else { return false } }.flatMap(\.children)
             made.region = group.children(named: Self.imageRegion).lazy.compactMap { Self.region(of: $0, isROI: true) }.first
