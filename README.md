@@ -188,7 +188,7 @@ collection are readable (`frameFragments`, `frame(ofFragment:)`).
 | PET | SUV by body weight from Bq/ml, the entries missing or inconsistent refused by name |
 | Pixel aspect | The shape of a pixel for display: a calibration of the whole image, else Pixel Aspect Ratio, else square |
 | Overlay planes | The Overlay Planes of an image (groups 6000 to 601E): packed in Overlay Data, several frames, or in the unused bits of the Pixel Data; a plane that does not hold together is read as far as it goes |
-| Presentation states | A Grayscale Softcopy Presentation State: the images it references, its graphics and texts by layer, its shutter, the area displayed, rotation and flip, window and Presentation LUT shape; a state that does not hold together is read as far as it goes |
+| Presentation states | A Grayscale Softcopy Presentation State: the images it references, its graphics and texts by layer, its shutter, the area displayed, rotation and flip, window and Presentation LUT shape; the palette of a Pseudo-Color state, the ICC Profile of a Color one, the two sets and the opacity of a Blending one; a state that does not hold together is read as far as it goes |
 | Codestream structure | Markers of a JPEG 2000, JPEG or JPEG-LS frame with their offsets and parameters, tiles and tile-parts, deviations described |
 | Export | 8-bit PNG, quality-controlled JPEG, uncompressed TIFF, and PGM/PPM on every platform |
 

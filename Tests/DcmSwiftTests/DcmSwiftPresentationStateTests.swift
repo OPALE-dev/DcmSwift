@@ -120,4 +120,137 @@ final class DcmSwiftPresentationStateTests: XCTestCase {
         XCTAssertFalse(triangle.masks(row: 1, column: 1))
         XCTAssertTrue(triangle.masks(row: 7, column: 7))
     }
+
+    // MARK: Color, Pseudo-Color and Blending (PS3.3 A.33.2 to A.33.4)
+
+    private func words(_ values: [UInt16]) -> Data {
+        var data = Data()
+        for value in values { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        return data
+    }
+
+    /// A state of a class, referencing an image of a series, with a Presentation LUT Shape.
+    private func builder(sopClass: String, references: Bool = true) -> DICOMDataSetBuilder {
+        let builder = DICOMDataSetBuilder()
+        builder.set("SOPClassUID", sopClass)
+        builder.set("SOPInstanceUID", "2.25.322")
+        builder.set("Modality", "PR")
+        builder.set("ContentLabel", "SYNTHETIC")
+        builder.set("PresentationLUTShape", "IDENTITY")
+        if references { series(builder, "2.25.322.1", image: image, in: nil) }
+        return builder
+    }
+
+    private func series(_ builder: DICOMDataSetBuilder, _ uid: String, image: String, in parent: DataItem?) {
+        builder.sequence("ReferencedSeriesSequence", in: parent, items: [{ (series: DataItem) in
+            builder.set("SeriesInstanceUID", uid, in: series)
+            builder.sequence("ReferencedImageSequence", in: series, items: [{ (reference: DataItem) in
+                builder.set("ReferencedSOPClassUID", "1.2.840.10008.5.1.4.1.1.2", in: reference)
+                builder.set("ReferencedSOPInstanceUID", image, in: reference)
+            }])
+        }])
+    }
+
+    /// A palette of 256 entries of 16 bits: red rises, green falls, blue stays at half.
+    private func palette(_ builder: DICOMDataSetBuilder) {
+        let entries: [(String, (Int) -> UInt16)] = [("Red", { UInt16($0) << 8 }), ("Green", { UInt16(255 - $0) << 8 }), ("Blue", { _ in 128 << 8 })]
+        for (color, entry) in entries {
+            builder.set("\(color)PaletteColorLookupTableDescriptor", words([256, 0, 16]), vr: .US)
+            builder.set("\(color)PaletteColorLookupTableData", words((0..<256).map(entry)), vr: .OW)
+        }
+    }
+
+    func testAPseudoColorStateGivesItsPalette() throws {
+        let builder = builder(sopClass: DICOMPresentationState.Kind.pseudoColor.rawValue)
+        palette(builder)
+        let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder.finish()))
+        XCTAssertEqual(state.kind, .pseudoColor)
+        XCTAssertEqual(state.issues, [])
+        XCTAssertTrue(state.applies(to: image))
+        let palette = try XCTUnwrap(state.palette)
+        XCTAssertEqual(palette.red[0], 0)
+        XCTAssertEqual(palette.red[200], 200)
+        XCTAssertEqual(palette.green[200], 55)
+        XCTAssertEqual(palette.blue[17], 128)
+        XCTAssertNil(state.blending)
+
+        // A well-known palette named by its UID alone.
+        let named = self.builder(sopClass: DICOMPresentationState.Kind.pseudoColor.rawValue)
+        named.set("PaletteColorLookupTableUID", DICOMColorPalette.WellKnown.hotIron.rawValue)
+        XCTAssertEqual(try XCTUnwrap(DICOMPresentationState(dataSet: named.finish())).palette, DICOMColorPalette(.hotIron))
+
+        // Without a palette, the state says so.
+        let bare = try XCTUnwrap(DICOMPresentationState(dataSet: self.builder(sopClass: DICOMPresentationState.Kind.pseudoColor.rawValue).finish()))
+        XCTAssertNil(bare.palette)
+        XCTAssertEqual(bare.issues, [.noPalette])
+    }
+
+    func testAColorStateGivesItsICCProfile() throws {
+        let builder = builder(sopClass: DICOMPresentationState.Kind.color.rawValue)
+        let profile = Data((0..<128).map { UInt8($0) })
+        builder.set("ICCProfile", profile, vr: .OB)
+        let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder.finish()))
+        XCTAssertEqual(state.kind, .color)
+        XCTAssertEqual(state.iccProfile, profile)
+        XCTAssertNil(state.palette)
+        XCTAssertEqual(state.issues, [])
+    }
+
+    func testABlendingStateGivesItsTwoSetsAndTheirOpacity() throws {
+        let builder = builder(sopClass: DICOMPresentationState.Kind.blending.rawValue, references: false)
+        palette(builder)
+        builder.set("RelativeOpacity", "0.4")
+        builder.sequence("BlendingSequence", items: [
+            { (set: DataItem) in
+                builder.set("BlendingPosition", "SUPERIMPOSED", in: set)
+                builder.set("StudyInstanceUID", "2.25.322.9", in: set)
+                self.series(builder, "2.25.322.2", image: "2.25.322.20", in: set)
+            },
+            { (set: DataItem) in
+                builder.set("BlendingPosition", "UNDERLYING", in: set)
+                builder.set("StudyInstanceUID", "2.25.322.9", in: set)
+                self.series(builder, "2.25.322.1", image: self.image, in: set)
+                builder.sequence("SoftcopyVOILUTSequence", in: set, items: [{ (voi: DataItem) in
+                    builder.set("WindowCenter", "40", in: voi)
+                    builder.set("WindowWidth", "400", in: voi)
+                }])
+            },
+        ])
+        let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder.finish()))
+        XCTAssertEqual(state.kind, .blending)
+        XCTAssertEqual(state.issues, [])
+        let blending = try XCTUnwrap(state.blending)
+        XCTAssertEqual(blending.relativeOpacity, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(blending.underlying.seriesInstanceUIDs, ["2.25.322.1"])
+        XCTAssertEqual(blending.underlying.window?.center, 40)
+        XCTAssertEqual(blending.underlying.window?.width, 400)
+        XCTAssertEqual(blending.superimposed.seriesInstanceUIDs, ["2.25.322.2"])
+        XCTAssertEqual(blending.superimposed.references.map(\.sopInstanceUID), ["2.25.322.20"])
+        XCTAssertNil(blending.superimposed.window)
+        XCTAssertNotNil(state.palette)
+        // The state applies to the images shown in gray: the underlying ones.
+        XCTAssertTrue(state.applies(to: image))
+        XCTAssertFalse(state.applies(to: "2.25.322.20"))
+
+        // One set alone does not blend.
+        let half = self.builder(sopClass: DICOMPresentationState.Kind.blending.rawValue, references: false)
+        palette(half)
+        half.set("RelativeOpacity", "0.4")
+        half.sequence("BlendingSequence", items: [{ (set: DataItem) in
+            half.set("BlendingPosition", "UNDERLYING", in: set)
+            self.series(half, "2.25.322.1", image: self.image, in: set)
+        }])
+        let broken = try XCTUnwrap(DICOMPresentationState(dataSet: half.finish()))
+        XCTAssertNil(broken.blending)
+        XCTAssertTrue(broken.issues.contains(.blendingIncomplete))
+    }
+
+    func testAnotherClassSaysItsOwnContentIsNotRead() throws {
+        // XA/XRF Grayscale Softcopy Presentation State.
+        let uid = "1.2.840.10008.5.1.4.1.1.11.5"
+        let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder(sopClass: uid).finish()))
+        XCTAssertEqual(state.kind, .other)
+        XCTAssertEqual(state.issues, [.otherSOPClass(uid)])
+        XCTAssertTrue(state.applies(to: image))
+    }
 }

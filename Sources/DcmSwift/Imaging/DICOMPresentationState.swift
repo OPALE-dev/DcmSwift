@@ -2,7 +2,9 @@
 //  DICOMPresentationState.swift
 //  DcmSwift
 //
-//  A Grayscale Softcopy Presentation State (PS3.3 A.33.1): how images
+//  A Softcopy Presentation State: Grayscale (PS3.3 A.33.1), and what the
+//  Color (A.33.2), Pseudo-Color (A.33.3) and Blending (A.33.4) ones add:
+//  an ICC Profile, a Palette Color LUT, two sets of images blended. How images
 //  stored elsewhere are to be shown. It names its images, and gives the
 //  graphics and the texts drawn over them (C.10.5) in layers (C.10.7), the
 //  shutter that masks them (C.7.6.11), the area displayed (C.10.4), the
@@ -167,9 +169,53 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let hasTable: Bool
     }
 
+    /// The class of the state, as far as its content is read here.
+    public enum Kind: String, Sendable, Equatable, CaseIterable {
+        /// Grayscale Softcopy Presentation State (PS3.3 A.33.1).
+        case grayscale = "1.2.840.10008.5.1.4.1.1.11.1"
+        /// Color Softcopy Presentation State (A.33.2): true color images, through an ICC Profile.
+        case color = "1.2.840.10008.5.1.4.1.1.11.2"
+        /// Pseudo-Color Softcopy Presentation State (A.33.3): grayscale images through a Palette Color LUT.
+        case pseudoColor = "1.2.840.10008.5.1.4.1.1.11.3"
+        /// Blending Softcopy Presentation State (A.33.4): a set of images superimposed in color on another.
+        case blending = "1.2.840.10008.5.1.4.1.1.11.4"
+        /// Any other class (XA/XRF, Advanced Blending, volumetric…): what it shares with a grayscale state is read, the rest is not.
+        case other = ""
+    }
+
+    /// One of the two sets of images of a Blending Sequence (0070,0402).
+    public struct BlendingSet: Sendable, Equatable {
+        public let studyInstanceUID: String?
+        /// The Series Instance UID of each Item of its Referenced Series Sequence.
+        public let seriesInstanceUIDs: [String]
+        public let references: [ImageReference]
+        /// The Window Center and Width of the first Item of its Softcopy VOI LUT Sequence.
+        public let window: (center: Double, width: Double)?
+
+        public static func == (a: BlendingSet, b: BlendingSet) -> Bool {
+            a.studyInstanceUID == b.studyInstanceUID && a.seriesInstanceUIDs == b.seriesInstanceUIDs && a.references == b.references
+                && a.window?.center == b.window?.center && a.window?.width == b.window?.width
+        }
+    }
+
+    /// The Presentation State Blending Module (C.11.14): the set shown in
+    /// gray, the set laid over it through the palette of the state, and how opaque.
+    public struct Blending: Sendable, Equatable {
+        public let underlying: BlendingSet
+        public let superimposed: BlendingSet
+        /// Relative Opacity (0070,0403): 1 for the superimposed set alone, 0 for the underlying one alone.
+        public let relativeOpacity: Double
+    }
+
     public enum Issue: Sendable, Equatable {
-        /// The SOP Class is not that of a Grayscale Softcopy Presentation State.
+        /// The SOP Class is one whose own content is not read: what it shares with a grayscale state is.
         case otherSOPClass(String)
+        /// The Palette Color Lookup Table of the state cannot be used, and why.
+        case paletteUnreadable(String)
+        /// A Pseudo-Color or Blending state without a Palette Color Lookup Table.
+        case noPalette
+        /// A Blending state whose Blending Sequence does not hold an underlying and a superimposed set and their opacity.
+        case blendingIncomplete
         /// No Referenced Series Sequence, or no image in it.
         case noReferencedImage
         /// A part of the state names an image the state does not reference.
@@ -191,6 +237,12 @@ public struct DICOMPresentationState: Sendable, Equatable {
     }
 
     public let sopClassUID: String
+    public let kind: Kind
+    /// The Palette Color Lookup Table of the state (C.7.9), or the well-known one its Palette Color Lookup Table UID names.
+    public let palette: DICOMColorPalette?
+    /// ICC Profile (0028,2000) of the state (C.11.15).
+    public let iccProfile: Data?
+    public let blending: Blending?
     public let sopInstanceUID: String
     public let label: String?
     public let stateDescription: String?
@@ -219,7 +271,8 @@ public struct DICOMPresentationState: Sendable, Equatable {
         a.sopInstanceUID == b.sopInstanceUID && a.references == b.references && a.annotations == b.annotations
             && a.layers == b.layers && a.shutter == b.shutter && a.areas == b.areas && a.rotation == b.rotation
             && a.isFlipped == b.isFlipped && a.windows == b.windows && a.presentationShape == b.presentationShape
-            && a.issues == b.issues
+            && a.issues == b.issues && a.kind == b.kind && a.palette == b.palette && a.iccProfile == b.iccProfile
+            && a.blending == b.blending
     }
 
     /// Grayscale Softcopy Presentation State Storage.
@@ -286,14 +339,54 @@ public struct DICOMPresentationState: Sendable, Equatable {
 
         sopClassUID = scope.strings("SOPClassUID").first ?? ""
         sopInstanceUID = scope.strings("SOPInstanceUID").first ?? ""
-        if sopClassUID != Self.grayscaleSOPClassUID { issues.append(.otherSOPClass(sopClassUID)) }
+        let kind = Kind(rawValue: sopClassUID) ?? .other
+        self.kind = kind
+        if kind == .other, sopClassUID != Self.grayscaleSOPClassUID { issues.append(.otherSOPClass(sopClassUID)) }
+        // The palette that colors the images of a Pseudo-Color state, and the superimposed ones of a Blending state.
+        var palette: DICOMColorPalette?
+        do {
+            palette = try DICOMColorPalette(supplementalIn: dataSet)
+        } catch {
+            issues.append(.paletteUnreadable(String(describing: error)))
+        }
+        if palette == nil { palette = scope.strings("PaletteColorLookupTableUID").first.flatMap(DICOMColorPalette.init(uid:)) }
+        self.palette = palette
+        if palette == nil, kind == .pseudoColor || kind == .blending,
+           !issues.contains(where: { if case .paletteUnreadable = $0 { true } else { false } }) {
+            issues.append(.noPalette)
+        }
+        iccProfile = scope.element("ICCProfile").flatMap { try? $0.loadData() }.flatMap { $0.isEmpty ? nil : $0 }
+        var blending: Blending?
+        if kind == .blending {
+            func set(_ position: String) -> BlendingSet? {
+                guard let item = scope.items("BlendingSequence").first(where: { DICOMAttributeScope(item: $0).strings("BlendingPosition").first == position })
+                else { return nil }
+                let part = DICOMAttributeScope(item: item)
+                let series = part.items("ReferencedSeriesSequence").map(DICOMAttributeScope.init(item:))
+                let voi = part.items("SoftcopyVOILUTSequence").first.map(DICOMAttributeScope.init(item:))
+                var window: (center: Double, width: Double)?
+                if let center = voi?.doubles("WindowCenter")?.first, let width = voi?.doubles("WindowWidth")?.first { window = (center, width) }
+                return BlendingSet(studyInstanceUID: part.strings("StudyInstanceUID").first,
+                                   seriesInstanceUIDs: series.compactMap { $0.strings("SeriesInstanceUID").first },
+                                   references: series.flatMap(images), window: window)
+            }
+            if let underlying = set("UNDERLYING"), let superimposed = set("SUPERIMPOSED"),
+               let opacity = scope.numbers("RelativeOpacity").first, (0...1).contains(opacity) {
+                blending = Blending(underlying: underlying, superimposed: superimposed, relativeOpacity: opacity)
+            } else {
+                issues.append(.blendingIncomplete)
+            }
+        }
+        self.blending = blending
         label = text(scope, "ContentLabel")
         stateDescription = text(scope, "ContentDescription")
         creator = text(scope, "ContentCreatorName")
         created = [text(scope, "PresentationCreationDate"), text(scope, "PresentationCreationTime")].compactMap { $0 }
             .joined(separator: " ").nilIfEmpty
 
-        let references = scope.items("ReferencedSeriesSequence").flatMap { images(DICOMAttributeScope(item: $0)) }
+        // A Blending state references its images in its two sets: the state applies to the underlying ones.
+        let references = blending?.underlying.references
+            ?? scope.items("ReferencedSeriesSequence").flatMap { images(DICOMAttributeScope(item: $0)) }
         self.references = references
         if references.isEmpty { issues.append(.noReferencedImage) }
         func check(_ part: String, _ named: [ImageReference]) {
