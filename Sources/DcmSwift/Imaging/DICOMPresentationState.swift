@@ -111,9 +111,69 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let bitmapGroup: UInt16?
         /// Shutter Presentation Value, a P-Value: 0 is black, 65535 white.
         public let presentationValue: Int?
+        /// Shutter Presentation Color CIELab Value (0018,1624), for a color display.
+        public var color: DICOMCIELab? = nil
+
+        public init(rectangle: Rectangle?, circle: Circle?, polygon: [(row: Int, column: Int)], bitmapGroup: UInt16?,
+                    presentationValue: Int?, color: DICOMCIELab? = nil) {
+            self.rectangle = rectangle
+            self.circle = circle
+            self.polygon = polygon
+            self.bitmapGroup = bitmapGroup
+            self.presentationValue = presentationValue
+            self.color = color
+        }
+
+        /// Whether it masks anything: a shape, or a bitmap.
+        public var isEmpty: Bool { rectangle == nil && circle == nil && polygon.count < 3 && bitmapGroup == nil }
+
+        /// The shutter an image carries for a frame, from 0 (PS3.3 C.7.6.11, C.7.6.15): that of the Frame Display
+        /// Shutter Sequence (0018,9472) of its functional groups, else that of the image; nil without one.
+        public static func ofImage(_ dataSet: DataSet, frame: Int = 0) -> Shutter? {
+            var issues: [Issue] = []
+            if let macro = DICOMFunctionalGroups(dataSet: dataSet).macro("FrameDisplayShutterSequence", frame: frame) {
+                return read(DICOMAttributeScope(item: macro.item), issues: &issues)
+            }
+            return read(DICOMAttributeScope(dataset: dataSet), issues: &issues)
+        }
+
+        /// The shutter of Display Shutter and Bitmap Display Shutter attributes; nil without Shutter Shape.
+        static func read(_ scope: DICOMAttributeScope, issues: inout [Issue]) -> Shutter? {
+            let shapes = scope.strings("ShutterShape").filter { !$0.isEmpty }
+            guard !shapes.isEmpty else { return nil }
+            var rectangle: Shutter.Rectangle?, circle: Shutter.Circle?, polygon: [(row: Int, column: Int)] = [], bitmap: UInt16?
+            for shape in shapes {
+                switch shape {
+                case "RECTANGULAR":
+                    if let left = scope.integer("ShutterLeftVerticalEdge"), let right = scope.integer("ShutterRightVerticalEdge"),
+                       let upper = scope.integer("ShutterUpperHorizontalEdge"), let lower = scope.integer("ShutterLowerHorizontalEdge") {
+                        rectangle = .init(left: left, right: right, upper: upper, lower: lower)
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "CIRCULAR":
+                    let center = scope.numbers("CenterOfCircularShutter")
+                    if center.count >= 2, let radius = scope.integer("RadiusOfCircularShutter") {
+                        circle = .init(centerRow: Int(center[0]), centerColumn: Int(center[1]), radius: radius)
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "POLYGONAL":
+                    let vertices = scope.numbers("VerticesOfThePolygonalShutter")
+                    if vertices.count >= 6 {
+                        polygon = stride(from: 0, to: vertices.count - 1, by: 2).map { (Int(vertices[$0]), Int(vertices[$0 + 1])) }
+                    } else { issues.append(.shutterIncomplete(shape)) }
+                case "BITMAP":
+                    if let group = scope.integer("ShutterOverlayGroup") { bitmap = UInt16(truncatingIfNeeded: group) }
+                    else { issues.append(.shutterIncomplete(shape)) }
+                default: issues.append(.shutterIncomplete(shape))
+                }
+            }
+            let color = scope.element("ShutterPresentationColorCIELabValue").flatMap { element in
+                DICOMCIELab(scaled: scope.words(of: element).map(Int.init))
+            }
+            return Shutter(rectangle: rectangle, circle: circle, polygon: polygon, bitmapGroup: bitmap,
+                           presentationValue: scope.integer("ShutterPresentationValue"), color: color)
+        }
 
         public static func == (a: Shutter, b: Shutter) -> Bool {
-            a.rectangle == b.rectangle && a.circle == b.circle && a.bitmapGroup == b.bitmapGroup
+            a.rectangle == b.rectangle && a.circle == b.circle && a.bitmapGroup == b.bitmapGroup && a.color == b.color
                 && a.presentationValue == b.presentationValue && a.polygon.count == b.polygon.count
                 && zip(a.polygon, b.polygon).allSatisfy { $0.row == $1.row && $0.column == $1.column }
         }
@@ -442,37 +502,7 @@ public struct DICOMPresentationState: Sendable, Equatable {
         }
 
         // Display Shutter (C.7.6.11) and Bitmap Display Shutter (C.7.6.15).
-        let shapes = scope.strings("ShutterShape").filter { !$0.isEmpty }
-        if shapes.isEmpty {
-            shutter = nil
-        } else {
-            var rectangle: Shutter.Rectangle?, circle: Shutter.Circle?, polygon: [(row: Int, column: Int)] = [], bitmap: UInt16?
-            for shape in shapes {
-                switch shape {
-                case "RECTANGULAR":
-                    if let left = scope.integer("ShutterLeftVerticalEdge"), let right = scope.integer("ShutterRightVerticalEdge"),
-                       let upper = scope.integer("ShutterUpperHorizontalEdge"), let lower = scope.integer("ShutterLowerHorizontalEdge") {
-                        rectangle = .init(left: left, right: right, upper: upper, lower: lower)
-                    } else { issues.append(.shutterIncomplete(shape)) }
-                case "CIRCULAR":
-                    let center = scope.numbers("CenterOfCircularShutter")
-                    if center.count >= 2, let radius = scope.integer("RadiusOfCircularShutter") {
-                        circle = .init(centerRow: Int(center[0]), centerColumn: Int(center[1]), radius: radius)
-                    } else { issues.append(.shutterIncomplete(shape)) }
-                case "POLYGONAL":
-                    let vertices = scope.numbers("VerticesOfThePolygonalShutter")
-                    if vertices.count >= 6 {
-                        polygon = stride(from: 0, to: vertices.count - 1, by: 2).map { (Int(vertices[$0]), Int(vertices[$0 + 1])) }
-                    } else { issues.append(.shutterIncomplete(shape)) }
-                case "BITMAP":
-                    if let group = scope.integer("ShutterOverlayGroup") { bitmap = UInt16(truncatingIfNeeded: group) }
-                    else { issues.append(.shutterIncomplete(shape)) }
-                default: issues.append(.shutterIncomplete(shape))
-                }
-            }
-            shutter = Shutter(rectangle: rectangle, circle: circle, polygon: polygon, bitmapGroup: bitmap,
-                              presentationValue: scope.integer("ShutterPresentationValue"))
-        }
+        shutter = Shutter.read(scope, issues: &issues)
 
         areas = scope.items("DisplayedAreaSelectionSequence").compactMap { item -> DisplayedArea? in
             let area = DICOMAttributeScope(item: item)

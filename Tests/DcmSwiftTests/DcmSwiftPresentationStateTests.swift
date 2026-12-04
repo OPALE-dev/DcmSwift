@@ -121,6 +121,54 @@ final class DcmSwiftPresentationStateTests: XCTestCase {
         XCTAssertTrue(triangle.masks(row: 7, column: 7))
     }
 
+    /// The shutter an image carries (PS3.3 C.7.6.11), and that of each frame of a multi-frame one (C.7.6.16.2.11).
+    func testTheShutterOfAnImageAndOfItsFrames() throws {
+        let image = DICOMDataSetBuilder()
+        image.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.1.1")
+        image.set("ShutterShape", ["CIRCULAR", "RECTANGULAR"])
+        image.set("CenterOfCircularShutter", ["50", "60"])
+        image.set("RadiusOfCircularShutter", "40")
+        image.set("ShutterLeftVerticalEdge", "20")
+        image.set("ShutterRightVerticalEdge", "100")
+        image.set("ShutterUpperHorizontalEdge", "15")
+        image.set("ShutterLowerHorizontalEdge", "90")
+        image.set("ShutterPresentationValue", UInt16(65535), vr: .US)
+        image.set("ShutterPresentationColorCIELabValue", words([65535, 32896, 32896]), vr: .US)
+        let shutter = try XCTUnwrap(DICOMPresentationState.Shutter.ofImage(image.finish()))
+        XCTAssertEqual(shutter.circle, .init(centerRow: 50, centerColumn: 60, radius: 40))
+        XCTAssertEqual(shutter.rectangle, .init(left: 20, right: 100, upper: 15, lower: 90))
+        XCTAssertEqual(shutter.presentationValue, 65535)
+        XCTAssertEqual(shutter.color?.scaled, [65535, 32896, 32896])
+        XCTAssertFalse(shutter.isEmpty)
+        XCTAssertFalse(shutter.masks(row: 49, column: 59))
+        XCTAssertTrue(shutter.masks(row: 49, column: 5))
+        XCTAssertNil(DICOMPresentationState.Shutter.ofImage(DICOMDataSetBuilder().finish()))
+
+        // A multi-frame image: the second frame has its own shutter, the first the shared one.
+        let frames = DICOMDataSetBuilder()
+        frames.set("NumberOfFrames", "2")
+        frames.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            frames.sequence("FrameDisplayShutterSequence", in: shared, items: [{ item in
+                frames.set("ShutterShape", "RECTANGULAR", in: item)
+                frames.set("ShutterLeftVerticalEdge", "1", in: item)
+                frames.set("ShutterRightVerticalEdge", "10", in: item)
+                frames.set("ShutterUpperHorizontalEdge", "1", in: item)
+                frames.set("ShutterLowerHorizontalEdge", "10", in: item)
+            }])
+        }])
+        frames.sequence("PerFrameFunctionalGroupsSequence", items: [{ _ in }, { group in
+            frames.sequence("FrameDisplayShutterSequence", in: group, items: [{ item in
+                frames.set("ShutterShape", "CIRCULAR", in: item)
+                frames.set("CenterOfCircularShutter", ["5", "5"], in: item)
+                frames.set("RadiusOfCircularShutter", "3", in: item)
+            }])
+        }])
+        let dataSet = frames.finish()
+        XCTAssertEqual(DICOMPresentationState.Shutter.ofImage(dataSet, frame: 0)?.rectangle?.right, 10)
+        XCTAssertEqual(DICOMPresentationState.Shutter.ofImage(dataSet, frame: 1)?.circle?.radius, 3)
+        XCTAssertNil(DICOMPresentationState.Shutter.ofImage(dataSet, frame: 1)?.rectangle)
+    }
+
     // MARK: Color, Pseudo-Color and Blending (PS3.3 A.33.2 to A.33.4)
 
     private func words(_ values: [UInt16]) -> Data {
