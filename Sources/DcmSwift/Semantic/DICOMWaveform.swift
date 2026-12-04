@@ -50,6 +50,8 @@ public struct DICOMWaveform: Sendable {
     public let originality: String?
     /// Multiplex Group Time Offset (0018,1068), in milliseconds.
     public let timeOffset: Double?
+    /// Trigger Time Offset (0018,1069): the milliseconds from the synchronization trigger to the first sample.
+    public let triggerTimeOffset: Double?
     public let interpretation: Interpretation
     public let channels: [Channel]
     /// The samples, channel after channel, as their 64-bit patterns: G.711
@@ -116,6 +118,7 @@ public struct DICOMWaveform: Sendable {
         label = element("MultiplexGroupLabel")?.textValues?.first
         originality = element("WaveformOriginality")?.textValues?.first
         timeOffset = number(element("MultiplexGroupTimeOffset"))
+        triggerTimeOffset = number(element("TriggerTimeOffset"))
         let definitions = (element("ChannelDefinitionSequence") as? DataSequence)?.items ?? []
         channels = (0..<channelCount).map { index in
             guard index < definitions.count else {

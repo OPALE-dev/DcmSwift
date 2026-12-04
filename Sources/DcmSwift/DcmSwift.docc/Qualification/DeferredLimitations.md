@@ -492,6 +492,18 @@ Mask macro (per-frame Mask Subtraction in functional groups, PS3.3 C.8.19.6.5)
 is not read yet; nor are Mask Visibility Percentage and the Pixel Shift
 functional group.
 
+### Synchronization and acquisition times
+
+Instances are placed on one clock by their dates: Acquisition DateTime, else
+Content Date and Time, else Acquisition Date and Time, with the offset they
+carry or Timezone Offset From UTC, else as UTC; two undated instances, or two
+whose clocks are not synchronized (Acquisition Time Synchronized N), are not
+aligned by DcmSwift. Trigger Time and Trigger Time Offset are read but not
+used to align instances by their trigger. Frame Delay is counted from Content
+Time as C.7.6.5 says; without Content Time, from the reference. An R wave is
+recognized by the meaning or code of its annotation (R wave, R peak,
+MDC_ECG_WAVC_RWAVE), not by a context group.
+
 ### Video streams
 
 `DICOMVideoStream` reads the stream, it does not decode it. The display order
