@@ -69,6 +69,13 @@ conformance without that evidence.
   plan. YBR_ICT and YBR_RCT frames are returned as RGB by the JPEG 2000
   codec; YBR_PARTIAL_420 is only used by video syntaxes, which are out of
   scope.
+- Curved planar reformation: the curve is a spline through the points given, not fitted
+  to them; the reformation sweeps it along one direction (no curve that turns
+  out of the plane orthogonal to it, no stretched or straightened vessel
+  reformation that turns the rows with the curve); its columns are spaced
+  along the curve, so lengths measured across columns away from the curve are
+  not those of the patient. `angularCenterline` needs a band seen around its
+  center, as a dental arch is, and a threshold given by the caller.
 - JPEG XL decodes and encodes through the vendored libjxl 0.12.0. A reliable,
   high-performance Swift implementation remains future work. Reliable,
   high-performance Swift implementations of JPEG 2000 and HTJ2K are also a

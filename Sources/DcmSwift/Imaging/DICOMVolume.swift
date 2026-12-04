@@ -346,7 +346,7 @@ public struct DICOMVolume: Sendable {
 
     /// The place of a point of the patient among the voxels, in columns,
     /// rows and slices, not rounded.
-    private func place(of point: [Double]) -> (column: Double, row: Double, slice: Double) {
+    func place(of point: [Double]) -> (column: Double, row: Double, slice: Double) {
         let (pixel, distance) = first.pixelPosition(of: point)
         return (pixel.column, pixel.row, distance / sliceSpacing)
     }
@@ -429,7 +429,7 @@ public struct DICOMVolume: Sendable {
 
     /// The value at a place among the voxels; nan outside.
     @inline(__always)
-    private func interpolated(_ voxels: UnsafeBufferPointer<Float>, _ c: Double, _ r: Double, _ s: Double) -> Float {
+    func interpolated(_ voxels: UnsafeBufferPointer<Float>, _ c: Double, _ r: Double, _ s: Double) -> Float {
         let tolerance = 1e-6
         guard c >= -tolerance, r >= -tolerance, s >= -tolerance, c <= Double(columns - 1) + tolerance,
               r <= Double(rows - 1) + tolerance, s <= Double(depth - 1) + tolerance else { return .nan }
