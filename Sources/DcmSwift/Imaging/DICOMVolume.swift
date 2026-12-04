@@ -398,6 +398,35 @@ public struct DICOMVolume: Sendable {
         return (out, outColumns, outRows)
     }
 
+    /// The values at the centers of the pixels of an image plane of
+    /// another space, each of its points carried to the space of the volume
+    /// first: what a deformable registration needs, which moves each point
+    /// its own way (PS3.3 C.20.3). nan where the point is carried nowhere,
+    /// or outside the volume.
+    ///
+    /// - Parameter geometry: the plane sampled, in its own space.
+    /// - Parameter step: one pixel sampled every so many, at least 1.
+    /// - Parameter carry: from a point of the plane to a point of the volume; nil where it is undefined.
+    public func values(on geometry: DICOMImageGeometry, step: Int = 1,
+                       carry: ([Double]) -> [Double]?) -> (values: [Float], columns: Int, rows: Int) {
+        let step = max(1, step)
+        let outColumns = (geometry.columns + step - 1) / step, outRows = (geometry.rows + step - 1) / step
+        var out = [Float](repeating: .nan, count: outColumns * outRows)
+        values.withUnsafeBufferPointer { voxels in
+            out.withUnsafeMutableBufferPointer { out in
+                for row in 0..<outRows {
+                    for column in 0..<outColumns {
+                        let point = geometry.patientPosition(of: .init(column: Double(column * step), row: Double(row * step)))
+                        guard let carried = carry(point) else { continue }
+                        let place = place(of: carried)
+                        out[row * outColumns + column] = interpolated(voxels, place.column, place.row, place.slice)
+                    }
+                }
+            }
+        }
+        return (out, outColumns, outRows)
+    }
+
     /// The value at a place among the voxels; nan outside.
     @inline(__always)
     private func interpolated(_ voxels: UnsafeBufferPointer<Float>, _ c: Double, _ r: Double, _ s: Double) -> Float {

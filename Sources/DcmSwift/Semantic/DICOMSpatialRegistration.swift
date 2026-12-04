@@ -105,7 +105,7 @@ public struct DICOMAffineTransform: Sendable, Equatable {
 /// A Spatial Registration: the Frames of Reference it registers.
 public struct DICOMSpatialRegistration: Sendable {
     public static let sopClassUID = "1.2.840.10008.5.1.4.1.1.66.1"
-    /// Deformable Spatial Registration Storage (PS3.3 A.40): recognized, not applied.
+    /// Deformable Spatial Registration Storage (PS3.3 A.39.2): recognized here, read by `DICOMDeformableSpatialRegistration`.
     public static let deformableSOPClassUID = "1.2.840.10008.5.1.4.1.1.66.3"
 
     /// Frame of Reference Transformation Matrix Type (0070,030C), from the least general.
