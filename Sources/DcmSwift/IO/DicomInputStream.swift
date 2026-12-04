@@ -596,6 +596,17 @@ public class DicomInputStream: OffsetInputStream {
             element.length          = decodedLength
         }
         element.dataOffset      = offset
+        // Implicit VR carries no VR: a Private Data Element whose Private
+        // Creator is known takes the VR of the private dictionary instead of
+        // UN (PS3.5 7.8). A Sequence of defined length stays UN: the stream
+        // cannot step back if the definition turns out wrong; one of
+        // undefined length is read as a Sequence anyway (PS3.5 6.2.2).
+        if element.vrMethod == .Implicit, element.vr == .UN, tag.isPrivateDataElement, element.length > 0,
+           let creator = privateCreator(for: element, parent: parent, dataset: dataset),
+           let definition = DICOMPrivateDictionary.shared.entry(creator: creator, group: tag.group, element: tag.element),
+           definition.vr != .UN, definition.vr != .SQ {
+            element.vr = definition.vr
+        }
         // Encapsulated Pixel Data is OB (PS3.5 A.4), whatever Implicit VR
         // suggested.
         if element.tagCode() == "7fe00010", element.length == -1, element.vr == .OW, element.vrMethod == .Implicit {

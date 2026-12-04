@@ -37,7 +37,7 @@ defined by PS3.7 rather than the PS3.6 data-element registry.
 
 | Capability | Current status |
 | --- | --- |
-| Unknown/private elements | <ul><li>Unknown implicit values preserved as UN</li><li>Private creator blocks resolved within each Data Set scope</li></ul> |
+| Unknown/private elements | <ul><li>Unknown implicit values preserved as UN</li><li>Private creator blocks resolved within each Data Set scope</li><li><code>DICOMPrivateDictionary</code>: 9,020 Private Data Elements of 427 Private Creators named and typed by (creator, group, low byte), from GDCM (through pydicom) and DCMTK; none normative, each names its source</li><li>In Implicit VR, a private element of a known creator takes the VR of the dictionary; in Explicit VR it stays as written and <code>privateDefinition</code> gives the definition</li><li>Vendor blocks: <code>SiemensCSAHeader</code> (SV10 and the older layout, with the ASCCONV protocol) and <code>GEProtocolDataBlock</code>, through <code>DICOMPrivateBlock</code>; formats not published by the vendors, read as nibabel, GDCM and dcm2niix describe them</li></ul> |
 | Defined/undefined-length sequences | <ul><li>Read and write</li><li>Item tags, boundaries, delimiters, nesting depth, and resource limits validated</li></ul> |
 | Specific Character Set | <ul><li>All PS3.3 2026d Defined Terms (Tables C.12-2 to C.12-5), including ISO 2022 Code Extensions, GB18030-2022, and GBK</li><li>Nested inheritance and local override</li></ul> |
 | Text and Person Name values | <ul><li>Typed multi-valued character-string read/write</li><li>PN alphabetic, ideographic, and phonetic groups with five named components</li><li>Interior empty Values, groups, and components preserved</li></ul> |

@@ -26,6 +26,12 @@ conformance without that evidence.
   new two-byte characters, so their former private-use characters are not
   encodable. Exchange of DcmSwift-encoded ISO 2022 text with DCMTK or devices
   has not been qualified beyond decoding their sample files.
+- Private dictionary: community definitions (GDCM, DCMTK), not normative and
+  not checked against vendor Conformance Statements. A private Sequence of
+  defined length stays UN in Implicit VR. The Siemens CSA header and the GE
+  protocol data block are decoded from their public descriptions and tested
+  on synthetic blocks only; other vendor blocks (Philips, Canon) are not
+  decoded.
 - Add byte-preserving editing guarantees for values whose semantics are not
   understood, including explicit tests for unusual private and retired data.
 - Reads are compared with pydicom through the DICOM JSON Model
