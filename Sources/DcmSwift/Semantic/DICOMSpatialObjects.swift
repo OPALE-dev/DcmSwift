@@ -409,6 +409,39 @@ public struct DICOMSurfaceSegmentation: Sendable {
 public struct DICOMTractographyResults: Sendable {
     public static let sopClassUID = "1.2.840.10008.5.1.4.1.1.66.6"
 
+    /// An Item of the Track Statistics Sequence: one value for each track.
+    public struct TrackStatistic: Sendable, Equatable {
+        public let name: String
+        public let modifier: String?
+        public let units: String?
+        /// Floating Point Values (0066,0125), by track: those of the tracks read.
+        public let values: [Float]
+
+        /// The mean, lowest and highest value over the tracks.
+        public var summary: (mean: Double, minimum: Double, maximum: Double)? {
+            let finite = values.filter(\.isFinite)
+            guard let low = finite.min(), let high = finite.max() else { return nil }
+            return (finite.reduce(0) { $0 + Double($1) } / Double(finite.count), Double(low), Double(high))
+        }
+    }
+
+    /// An Item of the Measurements Sequence: values along each track.
+    public struct Measurement: Sendable, Equatable {
+        public let name: String
+        public let units: String?
+        /// For each track read, its values (Floating Point Values), and the points they belong to (Track Point
+        /// Index List, from 0 within the track), or nil when there is a value at each point.
+        public let values: [[Float]]
+        public let pointIndices: [[UInt32]?]
+
+        /// The mean, lowest and highest value over every point.
+        public var summary: (mean: Double, minimum: Double, maximum: Double)? {
+            let finite = values.flatMap { $0 }.filter(\.isFinite)
+            guard let low = finite.min(), let high = finite.max() else { return nil }
+            return (finite.reduce(0) { $0 + Double($1) } / Double(finite.count), Double(low), Double(high))
+        }
+    }
+
     /// A value of a Track Set Statistics or Track Statistics Sequence.
     public struct Statistic: Sendable, Equatable {
         /// The meaning of its Concept Name Code Sequence (`Fractional Anisotropy`…).
@@ -436,7 +469,27 @@ public struct DICOMTractographyResults: Sendable {
         /// The color of each track that recommends one of its own (Recommended Display CIELab Value of
         /// its Item, or the first of its Recommended Display CIELab Value List), by track; nil for the color of the set.
         public let trackColors: [Int: (red: Double, green: Double, blue: Double)]
+        /// The color of each point, sRGB in 0...1, three a point, from the Recommended Display CIELab Value List
+        /// (0066,0103) of its track; nan for the points of a track without one. Empty when no track has a list.
+        public let pointColors: [Float]
+        /// Track Set Statistics Sequence (0066,0124): figures of the whole set.
         public let statistics: [Statistic]
+        /// Track Statistics Sequence (0066,0130): a value for each track.
+        public let trackStatistics: [TrackStatistic]
+        /// Measurements Sequence (0066,0121): values along the tracks.
+        public let measurements: [Measurement]
+        /// The meanings of Diffusion Acquisition Code Sequence (0066,0133) and Diffusion Model Code Sequence (0066,0134).
+        public let diffusionAcquisition: String?
+        public let diffusionModel: String?
+        /// Tracking Algorithm Identification Sequence (0066,0104): name, version and family of each algorithm.
+        public let algorithms: [String]
+
+        /// The color of a point, when its track gives one point by point.
+        /// - Parameter index: the point, from 0, among all those of the set.
+        public func color(ofPoint index: Int) -> (red: Double, green: Double, blue: Double)? {
+            guard pointColors.count >= (index + 1) * 3, !pointColors[index * 3].isNaN else { return nil }
+            return (Double(pointColors[index * 3]), Double(pointColors[index * 3 + 1]), Double(pointColors[index * 3 + 2]))
+        }
 
         public var trackCount: Int { max(trackStarts.count - 1, 0) }
         public var pointCount: Int { coordinates.count / 3 }
@@ -484,16 +537,61 @@ public struct DICOMTractographyResults: Sendable {
             var starts: [Int] = [0]
             var broken = 0
             var trackColors: [Int: (red: Double, green: Double, blue: Double)] = [:]
-            for track in R.items(item.element(withName: "TrackSequence")) {
+            var pointColors: [Float] = []
+            var hasPointColors = false
+            // The Items of the tracks read, among all: values given track by track follow them.
+            var kept: [Int] = []
+            for (position, track) in R.items(item.element(withName: "TrackSequence")).enumerated() {
                 let points = R.floats(track.element(withName: "PointCoordinatesData"))
                 guard points.count >= 3, points.count.isMultiple(of: 3) else { broken += 1; continue }
-                // A color for the track, or one a point: the first one colors the track.
-                let list = R.indices(track.element(withName: "RecommendedDisplayCIELabValueList"), width: 2).prefix(3).map { Int($0) }
-                if let color = R.color(track) ?? DICOMCIELab(scaled: Array(list))?.sRGB { trackColors[starts.count - 1] = color }
+                kept.append(position)
+                // A color for the track, or one a point: the first one colors the track; each point its own.
+                let list = R.indices(track.element(withName: "RecommendedDisplayCIELabValueList"), width: 2).map { Int($0) }
+                if let color = R.color(track) ?? DICOMCIELab(scaled: Array(list.prefix(3)))?.sRGB { trackColors[starts.count - 1] = color }
+                let count = points.count / 3
+                if list.count >= count * 3 {
+                    if !hasPointColors { pointColors = [Float](repeating: .nan, count: coordinates.count); hasPointColors = true }
+                    for point in 0..<count {
+                        let rgb = DICOMCIELab(scaled: Array(list[point * 3..<point * 3 + 3]))?.sRGB
+                        pointColors += rgb.map { [Float($0.red), Float($0.green), Float($0.blue)] } ?? [.nan, .nan, .nan]
+                    }
+                } else if hasPointColors {
+                    pointColors += [Float](repeating: .nan, count: points.count)
+                }
                 coordinates += points
                 starts.append(coordinates.count / 3)
             }
             if broken > 0 { issues.append("Track set \(number): \(broken) tracks without points, or whose data is not triplets") }
+            func units(_ item: DataItem) -> String? {
+                R.items(item.element(withName: "MeasurementUnitsCodeSequence")).first.flatMap { R.text($0, "CodeValue") }
+            }
+            let trackStatistics = R.items(item.element(withName: "TrackStatisticsSequence")).compactMap { statistic -> TrackStatistic? in
+                guard let name = R.code(statistic, "ConceptNameCodeSequence") else { return nil }
+                let all = R.floats(statistic.element(withName: "FloatingPointValues"))
+                if all.count != kept.count + broken {
+                    issues.append("Track set \(number): \(name) has \(all.count) values for \(kept.count + broken) tracks")
+                }
+                return TrackStatistic(name: name, modifier: R.code(statistic, "ModifierCodeSequence"), units: units(statistic),
+                                      values: kept.map { all.indices.contains($0) ? all[$0] : .nan })
+            }
+            let measurements = R.items(item.element(withName: "MeasurementsSequence")).compactMap { measurement -> Measurement? in
+                guard let name = R.code(measurement, "ConceptNameCodeSequence") else { return nil }
+                let byTrack = R.items(measurement.element(withName: "MeasurementValuesSequence"))
+                if byTrack.count != kept.count + broken {
+                    issues.append("Track set \(number): \(name) has values for \(byTrack.count) tracks of \(kept.count + broken)")
+                }
+                let read = kept.map { byTrack.indices.contains($0) ? byTrack[$0] : nil }
+                return Measurement(name: name, units: units(measurement),
+                                   values: read.map { $0.map { R.floats($0.element(withName: "FloatingPointValues")) } ?? [] },
+                                   pointIndices: read.map { item in
+                                       item.flatMap { R.indices($0.element(withName: "TrackPointIndexList"), width: 4) }.flatMap { $0.isEmpty ? nil : $0 }
+                                   })
+            }
+            let algorithms = R.items(item.element(withName: "TrackingAlgorithmIdentificationSequence")).compactMap { algorithm -> String? in
+                let parts = [R.text(algorithm, "AlgorithmName"), R.text(algorithm, "AlgorithmVersion"),
+                             R.code(algorithm, "AlgorithmFamilyCodeSequence").map { "(\($0))" }].compactMap { $0 }
+                return parts.isEmpty ? nil : parts.joined(separator: " ")
+            }
             let statistics = R.items(item.element(withName: "TrackSetStatisticsSequence")).compactMap { statistic -> Statistic? in
                 guard let name = R.code(statistic, "ConceptNameCodeSequence"),
                       let value = statistic.element(withName: "FloatingPointValue")?.decodedNumbers.first else { return nil }
@@ -504,7 +602,10 @@ public struct DICOMTractographyResults: Sendable {
                                  description: R.text(item, "TrackSetDescription"),
                                  anatomy: R.code(item, "TrackSetAnatomicalTypeCodeSequence"),
                                  coordinates: coordinates, trackStarts: starts, color: R.color(item), trackColors: trackColors,
-                                 statistics: statistics))
+                                 pointColors: pointColors, statistics: statistics, trackStatistics: trackStatistics,
+                                 measurements: measurements,
+                                 diffusionAcquisition: R.code(item, "DiffusionAcquisitionCodeSequence"),
+                                 diffusionModel: R.code(item, "DiffusionModelCodeSequence"), algorithms: algorithms))
         }
         if sets.isEmpty { issues.append("Track Set Sequence (0066,0101) is missing or empty") }
         trackSets = sets
@@ -564,14 +665,14 @@ extension DICOMTractographyResults.TrackSet {
         pieces(on: geometry, tolerance: tolerance).map { ($0.from, $0.to) }
     }
 
-    /// The same parts, each with the track it belongs to, from 0.
+    /// The same parts, each with the track it belongs to, from 0, and the point it ends at, among all those of the set.
     /// - Parameters:
     ///   - geometry: the plane of the image.
     ///   - tolerance: half the thickness of the slab, in millimeters.
     public func pieces(on geometry: DICOMImageGeometry, tolerance: Double)
-        -> [(track: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] {
+        -> [(track: Int, point: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] {
         let distances = geometry.distances(of: coordinates)
-        var segments: [(track: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] = []
+        var segments: [(track: Int, point: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] = []
         func position(_ index: Int, _ other: Int, _ t: Double) -> DICOMImageGeometry.Point {
             let a = index * 3, b = other * 3
             return geometry.pixelPosition(of: (0..<3).map { Double(coordinates[a + $0]) + Double(coordinates[b + $0] - coordinates[a + $0]) * t }).point
@@ -590,7 +691,7 @@ extension DICOMTractographyResults.TrackSet {
                     to = min(1, max(enter, leave))
                 }
                 guard from <= to else { continue }
-                segments.append((track, position(index - 1, index, from), position(index - 1, index, to)))
+                segments.append((track, index, position(index - 1, index, from), position(index - 1, index, to)))
             }
         }
         return segments

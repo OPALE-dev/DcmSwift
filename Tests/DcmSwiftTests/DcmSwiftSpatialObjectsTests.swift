@@ -339,6 +339,70 @@ final class DcmSwiftSpatialObjectsTests: XCTestCase {
         XCTAssertTrue(surface.intersection(with: try axial(z: 11)).isEmpty)
     }
 
+    func testTracksGiveTheirValuesTrackByTrackAndPointByPoint() throws {
+        let builder = DICOMDataSetBuilder()
+        builder.set("SOPClassUID", DICOMTractographyResults.sopClassUID)
+        builder.sequence("TrackSetSequence", items: [{ (set: DataItem) in
+            builder.sequence("TrackSequence", in: set, items: [
+                { (track: DataItem) in
+                    builder.set("PointCoordinatesData", self.floats([0, 0, 0, 0, 0, 3]), in: track)
+                    // A color a point: white, then black.
+                    builder.set("RecommendedDisplayCIELabValueList", self.words([65535, 32896, 32896, 0, 32896, 32896]), in: track)
+                },
+                // No points: not read, its values left out.
+                { (track: DataItem) in builder.set("PointCoordinatesData", self.floats([1, 1]), in: track) },
+                { (track: DataItem) in builder.set("PointCoordinatesData", self.floats([1, 1, 1, 2, 1, 1, 3, 1, 1]), in: track) },
+            ])
+            builder.sequence("TrackingAlgorithmIdentificationSequence", in: set, items: [{ (algorithm: DataItem) in
+                builder.code("AlgorithmFamilyCodeSequence", DICOMCode("113228", scheme: "DCM", meaning: "Deterministic"), in: algorithm)
+                builder.set("AlgorithmVersion", "2.1", in: algorithm)
+                builder.set("AlgorithmName", "Synthetic tracker", in: algorithm)
+            }])
+            builder.sequence("MeasurementsSequence", in: set, items: [{ (measurement: DataItem) in
+                builder.code("ConceptNameCodeSequence", DICOMCode("110808", scheme: "DCM", meaning: "Fractional Anisotropy"), in: measurement)
+                builder.sequence("MeasurementValuesSequence", in: measurement, items: [
+                    { (values: DataItem) in builder.set("FloatingPointValues", self.floats([0.2, 0.4]), in: values) },
+                    { (values: DataItem) in builder.set("FloatingPointValues", self.floats([0.9]), in: values) },
+                    { (values: DataItem) in
+                        builder.set("FloatingPointValues", self.floats([0.6]), in: values)
+                        builder.set("TrackPointIndexList", self.longs([2]), in: values)
+                    },
+                ])
+            }])
+            builder.sequence("TrackStatisticsSequence", in: set, items: [{ (statistic: DataItem) in
+                builder.code("ConceptNameCodeSequence", DICOMCode("110808", scheme: "DCM", meaning: "Fractional Anisotropy"), in: statistic)
+                builder.code("ModifierCodeSequence", DICOMCode("R-00317", scheme: "SRT", meaning: "Mean"), in: statistic)
+                builder.set("FloatingPointValues", self.floats([0.3, 0.9, 0.6]), in: statistic)
+            }])
+            builder.code("DiffusionAcquisitionCodeSequence", DICOMCode("113231", scheme: "DCM", meaning: "Single Shell"), in: set)
+            builder.code("DiffusionModelCodeSequence", DICOMCode("113232", scheme: "DCM", meaning: "DTI"), in: set)
+        }])
+        let object = try XCTUnwrap(DICOMTractographyResults(dataSet: builder.finish()))
+        let set = try XCTUnwrap(object.trackSets.first)
+        XCTAssertEqual(set.trackCount, 2)
+        // Point by point on the first track; none on the other.
+        XCTAssertEqual(try XCTUnwrap(set.color(ofPoint: 0)).red, 1, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(set.color(ofPoint: 1)).red, 0, accuracy: 0.01)
+        XCTAssertNil(set.color(ofPoint: 2))
+        XCTAssertEqual(set.pointColors.count, set.pointCount * 3)
+        // The values of the track without points are left out.
+        XCTAssertEqual(set.trackStatistics.first?.values, [0.3, 0.6])
+        XCTAssertEqual(set.trackStatistics.first?.modifier, "Mean")
+        XCTAssertEqual(try XCTUnwrap(set.trackStatistics.first?.summary).mean, 0.45, accuracy: 1e-6)
+        let measurement = try XCTUnwrap(set.measurements.first)
+        XCTAssertEqual(measurement.name, "Fractional Anisotropy")
+        XCTAssertEqual(measurement.values, [[0.2, 0.4], [0.6]])
+        XCTAssertNil(measurement.pointIndices[0])
+        XCTAssertEqual(measurement.pointIndices[1], [2])
+        XCTAssertEqual(try XCTUnwrap(measurement.summary).maximum, 0.6, accuracy: 1e-6)
+        XCTAssertEqual(set.diffusionAcquisition, "Single Shell")
+        XCTAssertEqual(set.diffusionModel, "DTI")
+        XCTAssertEqual(set.algorithms, ["Synthetic tracker 2.1 (Deterministic)"])
+        XCTAssertEqual(object.issues, ["Track set 1: 1 tracks without points, or whose data is not triplets"])
+        // Each part on a plane says the point it ends at: the first track crosses it too.
+        XCTAssertEqual(set.pieces(on: try axial(z: 1), tolerance: 0.5).map(\.point), [1, 3, 4])
+    }
+
     func testTracksShowWhereTheyCrossTheSlabOfAnImage() throws {
         let builder = DICOMDataSetBuilder()
         builder.set("SOPClassUID", DICOMTractographyResults.sopClassUID)
