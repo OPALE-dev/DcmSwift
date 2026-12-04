@@ -78,8 +78,9 @@ conformance without that evidence.
   use the vendored OpenJPEG 2.5.4 (decoding, JPEG 2000 encoding) and OpenJPH
   0.32.0 (HTJ2K encoding). JPEG XL uses libjxl 0.12.0, with Brotli and skcms. OpenJPH is
   built without its SIMD variants, which
-  need per-file compiler flags that SwiftPM does not allow. MPEG, AVC,
-  and HEVC are outside the planned scope.
+  need per-file compiler flags that SwiftPM does not allow. MPEG-2, AVC,
+  and HEVC pictures are not decoded: `DICOMVideoStream` gives their
+  elementary stream, access units and display order to a platform decoder.
 - HTJ2K is disabled by default (`DICOMCapabilities.isHTJ2KEnabled`, whose
   initial value is `DICOMCapabilities.isHTJ2KEnabledByDefault`). HTJ2K is
   encoded by the OpenJPH 0.32.0 encoder and decoded by the HT block decoder
@@ -442,3 +443,14 @@ REV_TID subtracts the frame TID Offset frames after each frame, the reading of
 Mask macro (per-frame Mask Subtraction in functional groups, PS3.3 C.8.19.6.5)
 is not read yet; nor are Mask Visibility Percentage and the Pixel Shift
 functional group.
+
+### Video streams
+
+`DICOMVideoStream` reads the stream, it does not decode it. The display order
+of H.264 pictures is derived for picture order count type 0 only; types 1 and
+2, and field pictures, keep the decoding order. A picture is split from the
+next by its first slice (first_mb_in_slice or first_slice_segment_in_pic_flag
+set), which arbitrary slice order would defeat. Random access points are IDR
+and BLA pictures: a stream whose only IDR picture is the first is decoded from
+its start. The non-base views of MVC (Stereo High, .106) are left in the
+stream. MPEG-2 pictures are not split.

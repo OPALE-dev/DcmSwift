@@ -164,7 +164,8 @@ representations are built on a stable, lossless Data Set model.
   - [x] JPEG 2000 Part 2 multi-component transforms (.92, .93) decode, by
     component collection;
   - [x] JPEG 2000 Part 2 encode (grayscale, wavelet across frames);
-  - ~~MPEG, AVC, and HEVC~~ (out of scope).
+  - [x] MPEG-2, AVC and HEVC: the elementary stream, its access units and
+    display order (`DICOMVideoStream`); decoding left to the platform.
 
 ### 1.4 Sequences, bulk data, and private data
 
@@ -391,7 +392,7 @@ applications choose their stack (a Vapor application reuses its database).
 
 | Topic | Reason |
 | --- | --- |
-| MPEG-2, MPEG-4 AVC, HEVC transfer syntaxes | Video codecs carry patent licensing and need platform-specific decoders; the encapsulated stream stays readable and writable as is |
+| Decoding MPEG-2, MPEG-4 AVC, HEVC pictures | Video codecs carry patent licensing and need platform-specific decoders; the stream, its access units and their display order are read (`DICOMVideoStream`) |
 | PS3.22 real-time communication (SMPTE ST 2110) | A streaming transport, not a file or DIMSE feature; it needs dedicated media infrastructure |
 | PS3.19 Application Hosting API | A SOAP hosting interface for plug-ins, rarely deployed; its Native DICOM Model is implemented |
 | Retired service classes: Study Content Notification, Patient Management, Results Management, Queue Management, and the retired Print and Q/R SOP Classes | Retired from PS3.4; old files stay readable, but no current peer offers these services |
