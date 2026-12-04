@@ -61,6 +61,25 @@ public struct DICOMFunctionalGroups {
         return (groups.shared?.element(withName: sequence) as? DataSequence)?.items.first.map { ($0, .shared) }
     }
 
+    /// The macro of a frame that holds an attribute, whichever macro it is: the first Item of a Sequence of
+    /// the frame's Item of the Per-Frame Functional Groups Sequence, else of the Shared one, that holds it.
+    /// For attributes an IOD places in a macro of its own, such as Positioner Primary Angle (0018,1510) or
+    /// View Code Sequence (0054,0220) of breast images, whose macro differs from one IOD or writer to another.
+    ///
+    /// - Parameter keyword: the keyword of the attribute.
+    /// - Parameter frame: the frame, from 0.
+    /// - Returns: the Item that holds it, the keyword of its macro's Sequence, and where the macro is written.
+    public func macro(holding keyword: String, frame: Int) -> (item: DataItem, sequence: String, source: Source)? {
+        func search(_ group: DataItem?) -> (DataItem, String)? {
+            for case let sequence as DataSequence in group?.elements ?? [] {
+                if let item = sequence.items.first, item.element(withName: keyword) != nil { return (item, sequence.name) }
+            }
+            return nil
+        }
+        if frame >= 0, frame < groups.perFrame.count, let found = search(groups.perFrame[frame]) { return (found.0, found.1, .perFrame) }
+        return search(groups.shared).map { ($0.0, $0.1, .shared) }
+    }
+
     /// Where an attribute that applies to a frame is written: in the macro
     /// of the frame, in the shared one, or at the top level of the Data
     /// Set; nil when it is nowhere.
