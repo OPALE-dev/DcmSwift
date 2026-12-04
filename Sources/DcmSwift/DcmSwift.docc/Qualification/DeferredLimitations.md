@@ -434,3 +434,11 @@ atomic and currently rebuilds the complete catalogue view for each request.
 Empty and Multiple Value Matching are declined. Patient information providers
 remain responsible for full PS3.16 template and clinical content qualification.
 No external archive or CI result is implied by local loopback evidence.
+
+### Mask subtraction
+
+REV_TID subtracts the frame TID Offset frames after each frame, the reading of
+"reversed" Time Interval Differencing that DcmSwift takes. The Enhanced XA/XRF
+Mask macro (per-frame Mask Subtraction in functional groups, PS3.3 C.8.19.6.5)
+is not read yet; nor are Mask Visibility Percentage and the Pixel Shift
+functional group.
