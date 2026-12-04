@@ -354,7 +354,7 @@ constraints; TID 2000 to HL7 CDA R2 and back (see <doc:StructuredReports>).
 | :-: | --- | :-: | --- | --- | --- |
 | ☐ | Whole slide imaging | L | <ul><li>TILED_FULL and TILED_SPARSE tiles, resolution pyramids, optical paths</li><li>Tile access by region and level; making pyramids</li></ul> | PS3.3 A.32.8, C.8.12.4 | wsidicom; highdicom |
 | ☐ | Annotations | M | Microscopy Bulk Simple Annotations | PS3.3 A.87 | highdicom |
-| ☐ | Display objects | M | <ul><li>Hanging Protocols</li><li>Color Palettes</li></ul> | PS3.3 A.38, A.58 | dicom-validator |
+| ☐ | Display objects | M | <ul><li>Hanging Protocols (read and written: `DICOMHangingProtocol`)</li><li>Color Palettes</li></ul> | PS3.3 A.38, A.58 | dicom-validator |
 | ☐ | Ophthalmology | M | Ophthalmic Tomography, OCT-A, thickness maps, visual fields | PS3.3 A.39 to A.43, A.83 | dicom-validator; pydicom |
 | ☐ | Other families | M | <ul><li>Tractography Results</li><li>Dermoscopy</li><li>Implant Templates</li><li>Defined and Performed Procedure Protocols</li><li>Inventory</li></ul> | PS3.3 | dicom-validator |
 

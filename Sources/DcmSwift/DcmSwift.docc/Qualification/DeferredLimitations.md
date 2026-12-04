@@ -276,14 +276,19 @@ conformance without that evidence.
   nor content nested more than 12 inclusions deep. When several rows fit an
   item, the one whose check finds fewest errors is chosen. IOD validation
   does not apply Context Groups to other attributes.
+- Hanging Protocols (PS3.3 A.44) are read and written as objects: choosing
+  the protocol for a study, selecting and sorting its images, and laying
+  them out are left to the application. Selector values of OB, OD, OF, OL,
+  OW and UN are reported, not read. The Hanging Protocol Query/Retrieve
+  information models (PS3.4 U) are not offered.
 - TID 2000 to HL7 CDA R2 follows the PS3.20 mapping without writing the
   PS3.20 or C-CDA template identifiers, so no conformance to those templates
   is claimed; reading a CDA keeps the section narrative only. AIM (PS3.21) is
   not supported.
 - Semantic APIs read Structured Reports, waveforms, segmentations, parametric
-  maps, encapsulated documents, and radiotherapy objects, each checked
+  maps, encapsulated documents, hanging protocols, and radiotherapy objects, each checked
   against an independent tool; making them is limited to Structured Reports,
-  BINARY segmentations, encapsulated documents, and Secondary Capture and
+  BINARY segmentations, hanging protocols, encapsulated documents, and Secondary Capture and
   VL Photographic images from outside DICOM. Writing the others, and
   the object families not yet modelled, are Phases 6 to 8 of the
   implementation plan; the topics left out of scope are listed there.
