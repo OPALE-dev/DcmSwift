@@ -180,6 +180,51 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         XCTAssertFalse(DICOMFunctionalGroups(dataSet: DICOMDataSetBuilder().finish()).isPresent)
     }
 
+    /// Frames by phase (PS3.3 C.7.6.17): 2 positions × 3 times, the time a dimension, written time by time.
+    func testFramesByPhaseOfTheirDimensions() throws {
+        func image(dimensions: Bool, temporal: Bool = true) -> DataSet {
+            let builder = DICOMDataSetBuilder()
+            builder.set("NumberOfFrames", "6")
+            if dimensions {
+                builder.sequence("DimensionIndexSequence", items: [("00209128", "00209111", "Time"), ("00200032", "00209113", nil)].map { pointer, group, label in
+                    { item in
+                        builder.set("DimensionIndexPointer", [DataTag(withGroup: String(pointer.prefix(4)), element: String(pointer.suffix(4)))], vr: .AT, in: item)
+                        builder.set("FunctionalGroupPointer", [DataTag(withGroup: String(group.prefix(4)), element: String(group.suffix(4)))], vr: .AT, in: item)
+                        if let label { builder.set("DimensionDescriptionLabel", label, in: item) }
+                    }
+                })
+            }
+            builder.sequence("PerFrameFunctionalGroupsSequence", items: (0..<6).map { frame in
+                { group in
+                    let time = frame / 2 + 1, position = frame % 2
+                    builder.sequence("PlanePositionSequence", in: group, items: [{ builder.set("ImagePositionPatient", ["0", "0", String(position * 5)], in: $0) }])
+                    builder.sequence("FrameContentSequence", in: group, items: [{ content in
+                        if dimensions {
+                            builder.set("DimensionIndexValues", Data([UInt32(time), UInt32(position + 1)].flatMap { value in
+                                (0..<4).map { UInt8(truncatingIfNeeded: value >> UInt32($0 * 8)) } }), vr: .UL, in: content)
+                        }
+                        if temporal { builder.set("TemporalPositionIndex", Data([UInt8(time), 0, 0, 0]), vr: .UL, in: content) }
+                    }])
+                }
+            })
+            return builder.finish()
+        }
+        let groups = DICOMFunctionalGroups(dataSet: image(dimensions: true))
+        XCTAssertEqual(groups.dimensions.map(\.pointer), ["00209128", "00200032"])
+        XCTAssertEqual(groups.dimensions.map(\.isSpatial), [false, true])
+        XCTAssertEqual(groups.dimensions.first?.label, "Time")
+        XCTAssertEqual(groups.dimensions.first?.keyword, "TemporalPositionIndex")
+        let phases = groups.phases(frames: 6)
+        XCTAssertEqual(phases.map(\.values), [[1], [2], [3]])
+        XCTAssertEqual(phases.map(\.frames), [[0, 1], [2, 3], [4, 5]])
+        // Without dimensions: by Temporal Position Index.
+        XCTAssertEqual(DICOMFunctionalGroups(dataSet: image(dimensions: false)).phases(frames: 6).map(\.frames), [[0, 1], [2, 3], [4, 5]])
+        // Without anything to tell them apart: each position again makes another phase.
+        let unindexed = DICOMFunctionalGroups(dataSet: image(dimensions: false, temporal: false)).phases(frames: 6)
+        XCTAssertEqual(unindexed.map(\.frames), [[0, 1], [2, 3], [4, 5]])
+        XCTAssertEqual(unindexed.map(\.values), [[1, 0, 1], [1, 0, 2], [1, 0, 3]])
+    }
+
     func testParametricMapAsAVolumeInTheOrderOfItsPositions() throws {
         // Frames given out of order: 0 at z = 6, 1 at z = 0, 2 at z = 3.
         let map = try parametricMap(zs: [6, 0, 3])

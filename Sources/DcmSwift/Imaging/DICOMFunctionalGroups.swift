@@ -76,6 +76,75 @@ public struct DICOMFunctionalGroups {
         return (element.decodedNumbers, found.source)
     }
 
+    /// A dimension of the Multi-frame Dimension Module (PS3.3 C.7.6.17):
+    /// what an index of Dimension Index Values (0020,9157) points to.
+    public struct Dimension: Sendable, Equatable {
+        /// Dimension Index Pointer (0020,9165), as a tag code such as `00200032`.
+        public let pointer: String
+        /// The keyword of the attribute it points to, from the dictionary.
+        public let keyword: String?
+        /// Functional Group Pointer (0020,9167), as a tag code.
+        public let functionalGroup: String?
+        /// Dimension Description Label (0020,9421).
+        public let label: String?
+
+        /// Whether it places a frame in space: Image Position (Patient), In-Stack Position Number, or a
+        /// position in the Total Pixel Matrix.
+        public var isSpatial: Bool { ["00200032", "00209057", "0048021E", "0048021F", "0040073A"].contains(pointer.uppercased()) }
+    }
+
+    /// The dimensions of Dimension Index Sequence (0020,9222), in order.
+    public var dimensions: [Dimension] {
+        ((dataSet.element(forTagName: "DimensionIndexSequence") as? DataSequence)?.items ?? []).compactMap { item in
+            guard let pointer = item.element(withName: "DimensionIndexPointer")?.attributeTagValues?.first else { return nil }
+            let keyword = DicomSpec.shared.nameForTag(withCode: pointer.code)
+            return Dimension(pointer: pointer.code.uppercased(), keyword: keyword,
+                             functionalGroup: item.element(withName: "FunctionalGroupPointer")?.attributeTagValues?.first?.code.uppercased(),
+                             label: item.element(withName: "DimensionDescriptionLabel")?.decodedTexts?.first.flatMap { $0.isEmpty ? nil : $0 })
+        }
+    }
+
+    /// The frames of the image by phase: the values of the dimensions other than space (time, b-value,
+    /// stack…), each phase a set of frames placed in space, in the order of their values. Without dimensions,
+    /// a phase is a Stack ID and a Temporal Position Index (C.7.6.16.2.2). Frames left at a position already
+    /// held in their phase, by a dimension the image does not index, make a phase after it.
+    ///
+    /// - Parameter frames: the number of frames of the image.
+    public func phases(frames: Int) -> [(values: [Int], frames: [Int])] {
+        let dimensions = dimensions
+        let kept = dimensions.indices.filter { !dimensions[$0].isSpatial }
+        var stacks: [String] = []
+        var byValues: [[Int]: [Int]] = [:]
+        for frame in 0..<frames {
+            let content = frameContent(frame: frame)
+            var values: [Int]
+            if let indexes = content?.dimensionIndexValues, !dimensions.isEmpty, indexes.count == dimensions.count {
+                values = kept.map { indexes[$0] }
+            } else {
+                let stack = content?.stackID ?? ""
+                if !stacks.contains(stack) { stacks.append(stack) }
+                values = [stacks.firstIndex(of: stack)! + 1, content?.temporalPositionIndex ?? 0]
+            }
+            byValues[values, default: []].append(frame)
+        }
+        // A position twice in a phase: its frames apart, by their order in the phase.
+        var phases: [(values: [Int], frames: [Int])] = []
+        for values in byValues.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
+            var rounds: [[Int]] = []
+            var seen: [String: Int] = [:]
+            for frame in byValues[values]! {
+                let position = numbers("ImagePositionPatient", in: "PlanePositionSequence", frame: frame)?.values
+                    .map { String(format: "%.3f", $0) }.joined(separator: ",") ?? "\(frame)"
+                let round = seen[position, default: 0]
+                seen[position] = round + 1
+                if round == rounds.count { rounds.append([]) }
+                rounds[round].append(frame)
+            }
+            for (index, round) in rounds.enumerated() { phases.append((rounds.count > 1 ? values + [index + 1] : values, round)) }
+        }
+        return phases
+    }
+
     /// The Frame Content of a frame; nil without the macro.
     public func frameContent(frame: Int) -> FrameContent? {
         guard let item = macro("FrameContentSequence", frame: frame)?.item else { return nil }
