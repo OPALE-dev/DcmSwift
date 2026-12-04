@@ -95,6 +95,26 @@ final class DcmSwiftDeformableRegistrationTests: XCTestCase {
         assertEqual(item.sourcePoint(ofRegistered: [20, 10, 0]), [48, 20, 200])
     }
 
+    func testAPointOfTheSourceIsCarriedBackToTheRegisteredSpace() throws {
+        let object = try XCTUnwrap(DICOMDeformableSpatialRegistration(dataSet: registration(vectors: vectors())))
+        let item = try XCTUnwrap(object.registrations.first)
+        // x moves by a fifth of itself, y by a tenth of z: (15, 9.5, 5) is carried to (18, 10, 5).
+        assertEqual(item.registeredPoint(ofSource: [18, 10, 5]), [15, 9.5, 5], accuracy: 0.01)
+        // Back and forth, where the grid holds.
+        for point in [[3.0, 2, 1], [12, 7, 9], [19, 0, 4]] {
+            let source = try XCTUnwrap(item.sourcePoint(ofRegistered: point))
+            assertEqual(item.registeredPoint(ofSource: source), point, accuracy: 0.01)
+        }
+        // A point no point of the grid is carried to.
+        XCTAssertNil(item.registeredPoint(ofSource: [100, 0, 0]))
+
+        // With matrices before and after, undone too.
+        let pre: [Double] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100, 0, 0, 0, 1]
+        let post: [Double] = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]
+        let both = try XCTUnwrap(DICOMDeformableSpatialRegistration(dataSet: registration(vectors: vectors(), pre: pre, post: post)))
+        assertEqual(try XCTUnwrap(both.registrations.first).registeredPoint(ofSource: [48, 20, 200]), [20, 10, 0], accuracy: 0.01)
+    }
+
     func testAnUndefinedVoxelCarriesNothingAroundIt() throws {
         // The voxel (1, 0, 0) is NaN.
         let object = try XCTUnwrap(DICOMDeformableSpatialRegistration(dataSet: registration(vectors: vectors(undefinedAt: 1))))

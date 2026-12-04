@@ -75,6 +75,21 @@ public struct DICOMDeformableSpatialRegistration: Sendable {
         }
 
         /// The longest offset of the grid, in millimeters; the undefined ones left out.
+        /// The point of the grid nearest a point: the point itself when it lies within the grid.
+        public func nearestPointWithin(_ point: [Double]) -> [Double] {
+            let place = place(of: point)
+            let i = min(max(place.i, 0), Double(dimensions.x - 1))
+            let j = min(max(place.j, 0), Double(dimensions.y - 1))
+            let k = min(max(place.k, 0), Double(dimensions.z - 1))
+            guard i != place.i || j != place.j || k != place.k else { return point }
+            return (0..<3).map { axis -> Double in
+                let alongX: Double = i * resolution.x * xDirection[axis]
+                let alongY: Double = j * resolution.y * yDirection[axis]
+                let alongZ: Double = k * resolution.z * zDirection[axis]
+                return position[axis] + alongX + alongY + alongZ
+            }
+        }
+
         public var maximumDisplacement: Double {
             var longest = 0.0
             for index in stride(from: 0, to: vectors.count - 2, by: 3) {
@@ -112,6 +127,42 @@ public struct DICOMDeformableSpatialRegistration: Sendable {
                 moved = [moved[0] + offset[0], moved[1] + offset[1], moved[2] + offset[2]]
             }
             return postDeformation?.apply(to: moved) ?? moved
+        }
+
+        /// Where a point of the source lies in the Registered Frame of Reference: the inverse of
+        /// ``sourcePoint(ofRegistered:)``, which the standard does not give. The matrix after is
+        /// undone, then the point p with Mpre·p + D(p) = q is sought by fixed-point iteration,
+        /// p ← Mpre⁻¹·(q − D(p)), from p = Mpre⁻¹·q. It converges where the offsets change less
+        /// than the distances between points, as in a field without folds. nil where it does not
+        /// reach `tolerance` in `iterations` steps, where the grid gives no offset, or where a
+        /// matrix cannot be inverted.
+        /// - Parameters:
+        ///   - point: x, y and z in the source Frame of Reference, in millimeters.
+        ///   - tolerance: how far from the point its image may land, in millimeters.
+        ///   - iterations: the most steps tried.
+        public func registeredPoint(ofSource point: [Double], tolerance: Double = 0.01, iterations: Int = 30) -> [Double]? {
+            guard point.count == 3 else { return nil }
+            var target = point
+            if let postDeformation {
+                guard let inverse = postDeformation.inverse else { return nil }
+                target = inverse.apply(to: point)
+            }
+            let pre = preDeformation.map { $0.inverse } ?? .some(.identity)
+            guard let pre else { return nil }
+            var guess = pre.apply(to: target)
+            guard let grid else { return guess }
+            for _ in 0..<iterations {
+                // A guess outside the grid takes the offset of the nearest point within it.
+                guard let offset = grid.displacement(at: grid.nearestPointWithin(guess)) else { return nil }
+                let next = pre.apply(to: [target[0] - offset[0], target[1] - offset[1], target[2] - offset[2]])
+                let moved = zip(next, guess).map { abs($0 - $1) }.max() ?? 0
+                guess = next
+                if moved < tolerance / 4 { break }
+            }
+            // The point found carries back to the point given, or it is not one.
+            guard let back = sourcePoint(ofRegistered: guess) else { return nil }
+            let error = zip(back, point).map { ($0 - $1) * ($0 - $1) }.reduce(0, +).squareRoot()
+            return error <= tolerance ? guess : nil
         }
     }
 
