@@ -123,8 +123,8 @@ automated tests that support the claim, and what remains to be qualified.
 | Spatial Registration | PS3.3 A.39, C.20.2 | Implemented: read, rigid and affine | <ul><li><code>DcmSwiftSpatialRegistrationTests</code></li></ul> |
 | Deformable Spatial Registration | PS3.3 A.39.2, C.20.3 | Implemented: read, registered point to source point, trilinear; not inverted | <ul><li><code>DcmSwiftDeformableRegistrationTests</code></li></ul> |
 | Spatial Fiducials | PS3.3 A.40, C.21.2 | Implemented: read | <ul><li><code>DcmSwiftSpatialObjectsTests</code></li></ul> |
-| Surface Segmentation | PS3.3 A.57, C.8.23, C.27.1, C.27.4 | Implemented: read, 32-bit float points; double points not read | <ul><li><code>DcmSwiftSpatialObjectsTests</code></li></ul> |
-| Tractography Results | PS3.3 A.78, C.8.33 | Implemented: read, tracks and set statistics; per-track colors, statistics and measurements not read | <ul><li><code>DcmSwiftSpatialObjectsTests</code></li></ul> |
+| Surface Segmentation | PS3.3 A.57, C.8.23, C.27.1, C.27.4 | Implemented: read, 32-bit float points, double points kept in single precision | <ul><li><code>DcmSwiftSpatialObjectsTests</code></li></ul> |
+| Tractography Results | PS3.3 A.78, C.8.33 | Implemented: read, tracks and set statistics; one color a track; per-track statistics, measurements and colors point by point not read | <ul><li><code>DcmSwiftSpatialObjectsTests</code></li></ul> |
 | Real World Value Mapping | PS3.3 A.46, C.25.2, C.7.6.16.2.11 | Implemented: read, linear and table, in images and standalone objects | <ul><li><code>DcmSwiftRealWorldValueMappingTests</code></li></ul> |
 | Oblique planes of a volume | PS3.3 C.7.6.2.1.1 (plane equation) | Implemented | <ul><li><code>DcmSwiftVolumeTests.testAnObliquePlaneThroughATiltedCylinderShowsADisc</code>, <code>testPlanesTurnAboutAnAxisThroughThePointWhereThreeMeet</code></li></ul> |
 | Functional Groups of a frame | PS3.3 C.7.6.16 | Implemented: read | <ul><li><code>DcmSwiftSegmentationTests.testFunctionalGroupsOfAFrameAndWhereTheyAreWritten</code></li></ul> |

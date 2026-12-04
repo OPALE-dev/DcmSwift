@@ -32,7 +32,8 @@ conformance without that evidence.
   Other private syntaxes are refused.
 - Private dictionary: community definitions (GDCM, DCMTK), not normative and
   not checked against vendor Conformance Statements. A private Sequence of
-  defined length stays UN in Implicit VR. The Siemens CSA header and the GE
+  defined length is read as one in Implicit VR only when its whole value
+  parses as Items; otherwise it stays UN. The Siemens CSA header and the GE
   protocol data block are decoded from their public descriptions and tested
   on synthetic blocks only; other vendor blocks (Philips, Canon) are not
   decoded.

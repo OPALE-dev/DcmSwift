@@ -72,6 +72,46 @@ final class DcmSwiftPrivateElementsTests: XCTestCase {
         XCTAssertNil(try element("00191201").privateCreator)
     }
 
+    func testAPrivateSequenceOfDefinedLengthIsReadInImplicitVR() throws {
+        // AGFA-AG_HPState (0071,xx18) is a Sequence: here of defined length, with one Item of defined length.
+        func item(_ content: Data) -> Data {
+            var length = UInt32(content.count).littleEndian
+            return Data([0xFE, 0xFF, 0x00, 0xE0]) + Data(bytes: &length, count: 4) + content
+        }
+        let inner = Self.implicit("0008", "0060", Data("MR".utf8)) + Self.implicit("0008", "0070", Self.padded("SYNTHETIC"))
+        var bytes = Data()
+        bytes.append(Self.implicit("0008", "0060", Data("CR".utf8)))
+        bytes.append(Self.implicit("0071", "0010", Self.padded("AGFA-AG_HPState")))
+        bytes.append(Self.implicit("0071", "1018", item(inner)))
+        // The same definition, but bytes that are no Item: left as they are.
+        bytes.append(Self.implicit("0071", "1019", Data([1, 2, 3, 4, 5, 6, 7, 8])))
+        // Items that stop short of the value: left as they are too.
+        bytes.append(Self.implicit("0071", "101a", item(inner) + Data([0xFE, 0xFF, 0x00, 0xE0, 0x40, 0, 0, 0])))
+        bytes.append(Self.implicit("0071", "101d", Self.padded("after")))
+
+        let dataset = try XCTUnwrap(try DicomInputStream(data: bytes).readDataset())
+        XCTAssertFalse(dataset.isCorrupted)
+        func element(_ code: String) throws -> DataElement {
+            try XCTUnwrap(dataset.datasetElements.first { $0.tagCode() == code }, code)
+        }
+        let sequence = try XCTUnwrap(try element("00711018") as? DataSequence)
+        XCTAssertEqual(sequence.vr, .SQ)
+        XCTAssertEqual(sequence.items.count, 1)
+        let modality = try XCTUnwrap(sequence.items[0].elements.first { $0.tagCode() == "00080060" })
+        XCTAssertEqual(modality.textValues, ["MR"])
+        // Its elements lie at their offsets in the file: the value of the Modality within the Item.
+        let start = try XCTUnwrap(bytes.range(of: Data("MR".utf8)))
+        XCTAssertEqual(modality.dataOffset, start.lowerBound)
+        XCTAssertEqual(sequence.items[0].elements.count, 2)
+
+        XCTAssertEqual(try element("00711019").vr, .UN)
+        XCTAssertNil(try element("00711019") as? DataSequence)
+        XCTAssertEqual(try element("0071101a").vr, .UN)
+        XCTAssertEqual(try element("0071101a").length, item(inner).count + 8)
+        // What follows is read as before.
+        XCTAssertEqual(try element("0071101d").privateCreator, "AGFA-AG_HPState")
+    }
+
     func testExplicitVRPrivateElementsKeepTheirVRAndGetTheirDefinition() throws {
         // Explicit VR: the file says UN, the dictionary says IS; the element stays as written.
         var bytes = Data()

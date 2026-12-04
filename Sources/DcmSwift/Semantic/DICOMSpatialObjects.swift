@@ -45,6 +45,18 @@ enum DICOMSpatialReading {
         }
     }
 
+    /// 64-bit floats of an OD value, in the byte order of its element, as 32-bit floats.
+    static func doubles(_ element: DataElement?) -> [Float] {
+        guard let element, let data = try? element.loadData(), data.count >= 8 else { return [] }
+        let big = element.byteOrder == .BigEndian && element.vr != .UN
+        return data.withUnsafeBytes { raw in
+            (0..<data.count / 8).map { index in
+                let bits = raw.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self)
+                return Float(Double(bitPattern: big ? UInt64(bigEndian: bits) : UInt64(littleEndian: bits)))
+            }
+        }
+    }
+
     /// Unsigned integers of an OW (16 bits) or OL (32 bits) value.
     static func indices(_ element: DataElement?, width: Int) -> [UInt32] {
         guard let element, let data = try? element.loadData(), data.count >= width else { return [] }
@@ -205,7 +217,8 @@ public struct DICOMSurfaceSegmentation: Sendable {
         /// Surface Number (0066,0003).
         public let number: Int
         public let comments: String?
-        /// Point Coordinates Data (0066,0016): x, y, z of each point, in millimeters.
+        /// Point Coordinates Data (0066,0016), or Double Point Coordinates Data (0066,0022) kept in
+        /// single precision: x, y, z of each point, in millimeters.
         public let coordinates: [Float]
         /// Indices of points from 0, three a triangle: the triangles, and the strips, the fans and the facets taken apart.
         public let triangles: [UInt32]
@@ -275,6 +288,7 @@ public struct DICOMSurfaceSegmentation: Sendable {
                 continue
             }
             var coordinates = R.floats(points.element(withName: "PointCoordinatesData"))
+            if coordinates.isEmpty { coordinates = R.doubles(points.element(withName: "DoublePointCoordinatesData")) }
             if !coordinates.count.isMultiple(of: 3) {
                 issues.append("Surface \(number): Point Coordinates Data holds \(coordinates.count) values, not triplets")
                 coordinates.removeLast(coordinates.count % 3)
@@ -419,6 +433,9 @@ public struct DICOMTractographyResults: Sendable {
         public let trackStarts: [Int]
         /// Recommended Display CIELab Value of the set as sRGB, each in 0...1.
         public let color: (red: Double, green: Double, blue: Double)?
+        /// The color of each track that recommends one of its own (Recommended Display CIELab Value of
+        /// its Item, or the first of its Recommended Display CIELab Value List), by track; nil for the color of the set.
+        public let trackColors: [Int: (red: Double, green: Double, blue: Double)]
         public let statistics: [Statistic]
 
         public var trackCount: Int { max(trackStarts.count - 1, 0) }
@@ -466,9 +483,13 @@ public struct DICOMTractographyResults: Sendable {
             var coordinates: [Float] = []
             var starts: [Int] = [0]
             var broken = 0
+            var trackColors: [Int: (red: Double, green: Double, blue: Double)] = [:]
             for track in R.items(item.element(withName: "TrackSequence")) {
                 let points = R.floats(track.element(withName: "PointCoordinatesData"))
                 guard points.count >= 3, points.count.isMultiple(of: 3) else { broken += 1; continue }
+                // A color for the track, or one a point: the first one colors the track.
+                let list = R.indices(track.element(withName: "RecommendedDisplayCIELabValueList"), width: 2).prefix(3).map { Int($0) }
+                if let color = R.color(track) ?? DICOMCIELab(scaled: Array(list))?.sRGB { trackColors[starts.count - 1] = color }
                 coordinates += points
                 starts.append(coordinates.count / 3)
             }
@@ -482,7 +503,8 @@ public struct DICOMTractographyResults: Sendable {
             sets.append(TrackSet(number: number, label: R.text(item, "TrackSetLabel") ?? "Track set \(number)",
                                  description: R.text(item, "TrackSetDescription"),
                                  anatomy: R.code(item, "TrackSetAnatomicalTypeCodeSequence"),
-                                 coordinates: coordinates, trackStarts: starts, color: R.color(item), statistics: statistics))
+                                 coordinates: coordinates, trackStarts: starts, color: R.color(item), trackColors: trackColors,
+                                 statistics: statistics))
         }
         if sets.isEmpty { issues.append("Track Set Sequence (0066,0101) is missing or empty") }
         trackSets = sets
@@ -539,8 +561,17 @@ extension DICOMTractographyResults.TrackSet {
     ///   - geometry: the plane of the image.
     ///   - tolerance: half the thickness of the slab, in millimeters.
     public func segments(on geometry: DICOMImageGeometry, tolerance: Double) -> [(DICOMImageGeometry.Point, DICOMImageGeometry.Point)] {
+        pieces(on: geometry, tolerance: tolerance).map { ($0.from, $0.to) }
+    }
+
+    /// The same parts, each with the track it belongs to, from 0.
+    /// - Parameters:
+    ///   - geometry: the plane of the image.
+    ///   - tolerance: half the thickness of the slab, in millimeters.
+    public func pieces(on geometry: DICOMImageGeometry, tolerance: Double)
+        -> [(track: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] {
         let distances = geometry.distances(of: coordinates)
-        var segments: [(DICOMImageGeometry.Point, DICOMImageGeometry.Point)] = []
+        var segments: [(track: Int, from: DICOMImageGeometry.Point, to: DICOMImageGeometry.Point)] = []
         func position(_ index: Int, _ other: Int, _ t: Double) -> DICOMImageGeometry.Point {
             let a = index * 3, b = other * 3
             return geometry.pixelPosition(of: (0..<3).map { Double(coordinates[a + $0]) + Double(coordinates[b + $0] - coordinates[a + $0]) * t }).point
@@ -559,7 +590,7 @@ extension DICOMTractographyResults.TrackSet {
                     to = min(1, max(enter, leave))
                 }
                 guard from <= to else { continue }
-                segments.append((position(index - 1, index, from), position(index - 1, index, to)))
+                segments.append((track, position(index - 1, index, from), position(index - 1, index, to)))
             }
         }
         return segments

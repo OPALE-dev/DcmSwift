@@ -613,14 +613,15 @@ public class DicomInputStream: OffsetInputStream {
         element.dataOffset      = offset
         // Implicit VR carries no VR: a Private Data Element whose Private
         // Creator is known takes the VR of the private dictionary instead of
-        // UN (PS3.5 7.8). A Sequence of defined length stays UN: the stream
-        // cannot step back if the definition turns out wrong; one of
-        // undefined length is read as a Sequence anyway (PS3.5 6.2.2).
+        // UN (PS3.5 7.8). A Sequence of undefined length is read as one anyway
+        // (PS3.5 6.2.2); one of defined length is tried once its value is
+        // read, and stays UN if its bytes are not Items.
+        var isPrivateSequence = false
         if element.vrMethod == .Implicit, element.vr == .UN, tag.isPrivateDataElement, element.length > 0,
            let creator = privateCreator(for: element, parent: parent, dataset: dataset),
            let definition = DICOMPrivateDictionary.shared.entry(creator: creator, group: tag.group, element: tag.element),
-           definition.vr != .UN, definition.vr != .SQ {
-            element.vr = definition.vr
+           definition.vr != .UN {
+            if definition.vr == .SQ { isPrivateSequence = true } else { element.vr = definition.vr }
         }
         // Encapsulated Pixel Data is OB (PS3.5 A.4), whatever Implicit VR
         // suggested.
@@ -708,6 +709,17 @@ public class DicomInputStream: OffsetInputStream {
         }
         else {
             guard readValue(for: element) else { return nil }
+            if isPrivateSequence, let sequence = privateSequence(inValueOf: element, parent: parent) {
+                sequence.parent         = element
+                sequence.vr             = .SQ
+                sequence.vrMethod       = .Implicit
+                sequence.startOffset    = element.startOffset
+                sequence.dataOffset     = element.dataOffset
+                sequence.lengthOffset   = element.lengthOffset
+                sequence.vrOffset       = element.vrOffset
+                sequence.length         = element.length
+                element                 = sequence
+            }
         }
         
         element.endOffset = offset
@@ -722,6 +734,31 @@ public class DicomInputStream: OffsetInputStream {
         //print("element \(element)")
                         
         return element
+    }
+
+    /// The Sequence a private element of defined length holds, when the
+    /// private dictionary says it is one: its value, already read, is parsed
+    /// again as Items in Implicit VR Little Endian, at its offsets in the
+    /// file. nil unless every byte of the value is an Item read without a
+    /// fault: the element then stays as it was read.
+    private func privateSequence(inValueOf element: DataElement, parent: DataElement?) -> DataSequence? {
+        guard let value = element.data, value.count == element.length, value.count >= 8,
+              value.prefix(4).elementsEqual([0xFE, 0xFF, 0x00, 0xE0]) else { return nil }
+        let nested = DicomInputStream(data: value)
+        nested.limits = limits
+        nested.vrMethod = .Implicit
+        nested.byteOrder = .LittleEndian
+        nested.dataset = DataSet()
+        nested.sequenceDepth = sequenceDepth
+        nested.open()
+        defer { nested.close() }
+        // The offsets of what it reads are those of the file.
+        nested.offset = element.dataOffset
+        nested.total = element.dataOffset + value.count
+        guard let sequence = nested.readDataSequence(tag: element.tag, length: value.count, byteOrder: .LittleEndian, parent: parent),
+              nested.readableBytes == 0, nested.dataset.internalValidations.isEmpty, !nested.dataset.isCorrupted,
+              !sequence.items.isEmpty else { return nil }
+        return sequence
     }
 
     private func readValue(for element:DataElement) -> Bool {

@@ -221,6 +221,24 @@ final class DcmSwiftSpatialObjectsTests: XCTestCase {
         XCTAssertEqual(surface.vertices, [1])
     }
 
+    func testPointsInDoublePrecisionAreRead() throws {
+        var data = Data()
+        for value in self.square { withUnsafeBytes(of: Double(value).bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+        let dataSet = surfaceSegmentation([{ builder, item in
+            builder.set("SurfaceNumber", UInt32(1), in: item)
+            builder.sequence("SurfacePointsSequence", in: item, items: [{ (points: DataItem) in
+                builder.set("NumberOfSurfacePoints", UInt32(4), in: points)
+                builder.set("DoublePointCoordinatesData", data, in: points)
+            }])
+            builder.sequence("SurfaceMeshPrimitivesSequence", in: item, items: [{ (primitives: DataItem) in
+                builder.set("LongTrianglePointIndexList", self.longs([1, 2, 3]), in: primitives)
+            }])
+        }])
+        let object = try XCTUnwrap(DICOMSurfaceSegmentation(dataSet: dataSet))
+        XCTAssertEqual(object.issues, [])
+        XCTAssertEqual(object.surfaces.first?.coordinates, square)
+    }
+
     func testWhatASurfaceLacksIsSaid() throws {
         let dataSet = surfaceSegmentation([
             { builder, item in
@@ -259,7 +277,11 @@ final class DcmSwiftSpatialObjectsTests: XCTestCase {
             builder.code("TrackSetAnatomicalTypeCodeSequence", DICOMCode("T-A7093", scheme: "SRT", meaning: "Corticospinal tract"), in: set)
             builder.sequence("TrackSequence", in: set, items: [
                 { (track: DataItem) in builder.set("PointCoordinatesData", self.floats([0, 0, 0, 0, 0, 3, 0, 4, 3]), in: track) },
-                { (track: DataItem) in builder.set("PointCoordinatesData", self.floats([1, 1, 1, 2, 1, 1]), in: track) },
+                { (track: DataItem) in
+                    builder.set("PointCoordinatesData", self.floats([1, 1, 1, 2, 1, 1]), in: track)
+                    // A color of its own: black.
+                    builder.set("RecommendedDisplayCIELabValue", self.words([0, 32896, 32896]), in: track)
+                },
                 { (track: DataItem) in builder.set("PointCoordinatesData", self.floats([1, 1]), in: track) },
             ])
             builder.sequence("TrackSetStatisticsSequence", in: set, items: [{ statistic in
@@ -282,6 +304,8 @@ final class DcmSwiftSpatialObjectsTests: XCTestCase {
         // 3 mm, then 4 mm, then 1 mm.
         XCTAssertEqual(set.totalLength, 8, accuracy: 1e-6)
         XCTAssertNotNil(set.color)
+        XCTAssertNil(set.trackColors[0])
+        XCTAssertEqual(try XCTUnwrap(set.trackColors[1]).red, 0, accuracy: 0.01)
         XCTAssertEqual(set.statistics, [.init(name: "Fractional Anisotropy", modifier: "Mean", value: 0.42, units: "1")])
         XCTAssertEqual(object.issues.count, 1)
         XCTAssertTrue(object.issues[0].contains("1 tracks"))
@@ -331,6 +355,7 @@ final class DcmSwiftSpatialObjectsTests: XCTestCase {
         let set = try XCTUnwrap(DICOMTractographyResults(dataSet: builder.finish())?.trackSets.first)
         let parts = set.segments(on: try axial(z: 0), tolerance: 1)
         XCTAssertEqual(parts.count, 2)
+        XCTAssertEqual(set.pieces(on: try axial(z: 0), tolerance: 1).map(\.track), [0, 1])
         // The first is cut to the slab: a point of the image, seen end on.
         XCTAssertEqual(parts[0].0.column, 4, accuracy: 1e-6)
         XCTAssertEqual(parts[0].1.row, 6, accuracy: 1e-6)
