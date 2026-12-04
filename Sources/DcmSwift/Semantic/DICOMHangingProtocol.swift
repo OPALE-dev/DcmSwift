@@ -22,7 +22,7 @@ public struct DICOMHangingProtocol: Sendable, Equatable {
         case manufacturer = "MANUFACTURER", site = "SITE", userGroup = "USER_GROUP", singleUser = "SINGLE_USER"
     }
 
-    /// Image Set Selector Usage Flag (0072,0024): whether an instance is kept when it matches, or when it does not.
+    /// Image Set Selector Usage Flag (0072,0024): whether an image without the selector attribute matches anyway (MATCH) or not (NO_MATCH).
     public enum Usage: String, Sendable, CaseIterable {
         case match = "MATCH", noMatch = "NO_MATCH"
     }

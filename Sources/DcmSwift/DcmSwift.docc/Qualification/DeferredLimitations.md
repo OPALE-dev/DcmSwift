@@ -276,10 +276,16 @@ conformance without that evidence.
   nor content nested more than 12 inclusions deep. When several rows fit an
   item, the one whose check finds fewest errors is chosen. IOD validation
   does not apply Context Groups to other attributes.
-- Hanging Protocols (PS3.3 A.44) are read and written as objects: choosing
-  the protocol for a study, selecting and sorting its images, and laying
-  them out are left to the application. Selector values of OB, OD, OF, OL,
-  OW and UN are reported, not read. The Hanging Protocol Query/Retrieve
+- Hanging Protocols (PS3.3 A.44) are read and written as objects, and
+  matched: a definition against a study, the protocols ranked, the image
+  sets selected, the display sets filtered and sorted. Laying them out on
+  screens is left to the application. Anatomic Region Modifiers are not
+  compared; Body Part Examined stands for an anatomic region through a
+  short table of PS3.16 Annex L codes and the code meaning; abstract prior
+  codes are read by their meaning; the order of the ranking (priors that
+  fit, level, criteria met, name) is the library's, PS3.4 U leaving it to
+  the application. Selector values of OB, OD, OF, OL, OW and UN are
+  reported, not read. The Hanging Protocol Query/Retrieve
   information models (PS3.4 U) are not offered.
 - TID 2000 to HL7 CDA R2 follows the PS3.20 mapping without writing the
   PS3.20 or C-CDA template identifiers, so no conformance to those templates
