@@ -87,6 +87,18 @@ if let dose = DICOMRadiationDoseReport(document: document) {
 }
 ```
 
+A Mammography CAD report gives each finding its rendering intent, its
+certainty and the place it marks on an image; what deviates from TID 4000 is
+in `issues`:
+
+```swift
+if let cad = DICOMCADReport(document: document) {
+    for finding in cad.allFindings where finding.intent != .notForPresentation {
+        print(finding.category, finding.certainty ?? 0, finding.center?.points ?? [], finding.image?.sopInstanceUID ?? "")
+    }
+}
+```
+
 ## Template validation
 
 ``DICOMSRTemplateValidator`` checks a document against the template it

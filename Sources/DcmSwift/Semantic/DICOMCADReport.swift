@@ -12,41 +12,164 @@ public struct DICOMSRModifier: Sendable, Equatable {
     }
 }
 
-/// A Computer Aided Detection report read back: Mammography CAD (PS3.16 TID
-/// 4000) or Chest CAD (TID 4100). The reader keeps the processing summary,
-/// the algorithms, and the findings with their rendering intent, certainty,
-/// and coordinates; it does not make CAD reports.
+/// A Computer Aided Detection report read back: Mammography CAD (PS3.3
+/// A.35.5, PS3.16 TID 4000) or Chest CAD (TID 4100). The reader keeps the
+/// processing summary, the Image Library, the detections and analyses
+/// performed (TID 4015, 4016), and the findings (TID 4006 single image
+/// findings, TID 4004 composite features) with their rendering intent
+/// (CID 6034), certainty, tracking, algorithm and geometry (TID 4021):
+/// coordinates on an image, the image found by value or by reference to the
+/// Image Library. What deviates is reported in `issues`, the report read as
+/// far as it goes. It does not make CAD reports.
 public struct DICOMCADReport: Sendable {
     public enum Kind: String, Sendable { case mammography, chest }
+
+    /// Rendering Intent (111056), CID 6034: whether a display is expected to show a finding.
+    public enum RenderingIntent: String, Sendable, CaseIterable {
+        /// (111150, DCM, "Presentation Required: Rendering device is expected to present").
+        case presentationRequired
+        /// (111151, DCM, "Presentation Optional: Rendering device may present").
+        case presentationOptional
+        /// (111152, DCM, "Not for Presentation: Rendering device expected not to present").
+        case notForPresentation
+
+        public var code: DICOMCode {
+            switch self {
+            case .presentationRequired: Codes.dcm("111150", "Presentation Required: Rendering device is expected to present")
+            case .presentationOptional: Codes.dcm("111151", "Presentation Optional: Rendering device may present")
+            case .notForPresentation: Codes.dcm("111152", "Not for Presentation: Rendering device expected not to present")
+            }
+        }
+
+        /// The intent of a code of CID 6034; nil for another code.
+        public init?(code: DICOMCode) {
+            guard let found = Self.allCases.first(where: { code.sameConcept(as: $0.code) }) else { return nil }
+            self = found
+        }
+    }
+
+    /// A broad category of a finding type, to sort and filter findings: by the
+    /// SNOMED CT code of CID 6014 to 6017, else by the meaning of the code.
+    public enum Category: String, Sendable, CaseIterable {
+        case mass, calcificationCluster, individualCalcification, architecturalDistortion, density, other
+
+        /// The category of a finding type.
+        /// - Parameter type: the value of a Single Image Finding or a Composite Feature.
+        public init(type: DICOMCode) {
+            switch (type.scheme == "SRT" ? "SCT" : type.scheme, type.value) {
+            case ("SCT", "129788004"), ("SCT", "4147007"), ("DCM", "111459"), ("DCM", "111112"), ("DCM", "111113"): self = .mass
+            case ("SCT", "129769006"): self = .calcificationCluster
+            case ("SCT", "129770007"): self = .individualCalcification
+            case ("SCT", "129792006"): self = .architecturalDistortion
+            case ("SCT", "129793001"), ("SCT", "129789007"), ("SCT", "129790003"), ("SCT", "129794007"): self = .density
+            default:
+                // Older files and local codes: by the words of the meaning.
+                let meaning = type.meaning.lowercased()
+                if meaning.contains("cluster") { self = .calcificationCluster }
+                else if meaning.contains("calcification") { self = .individualCalcification }
+                else if meaning.contains("architectural distortion") { self = .architecturalDistortion }
+                else if meaning.contains("mass") { self = .mass }
+                else if meaning.contains("density") || meaning.contains("asymmetr") { self = .density }
+                else { self = .other }
+            }
+        }
+    }
 
     /// A spatial coordinate of a finding and the image it was selected from.
     public struct Location: Sendable, Equatable {
         /// Concept of the coordinate, such as (111010, DCM, "Center") or (111041, DCM, "Outline").
         public var concept: DICOMCode?
+        /// POINT, MULTIPOINT, POLYLINE, CIRCLE or ELLIPSE.
         public var graphicType: String
+        /// Column and row of each point, in pixels from the top left corner of the image (PS3.3 C.18.6.1.2).
         public var points: [Double]
+        /// The image, with its frames: by value, or the IMAGE item of the Image Library referenced.
         public var image: DICOMSRReference?
+        /// The content item identifier of the SCOORD (PS3.3 C.17.3.2.5).
+        public var identifier: [Int] = []
     }
 
     /// A Single Image Finding (111059) or a Composite Feature (111015).
     public struct Finding: Sendable, Equatable {
         public var composite: Bool
-        /// The finding type, such as (4147007, SCT, "Mass").
+        /// The finding type, such as (129788004, SCT, "Mammographic breast mass").
         public var type: DICOMCode
-        /// Rendering Intent (111056), CID 6034.
+        /// Rendering Intent (111056) of the finding, as written; nil when it has none.
         public var renderingIntent: DICOMCode?
-        /// Certainty of Finding (111012), 0 to 100.
+        /// Certainty of Finding (111012), or of Feature (111011), 0 to 100.
         public var certainty: Double?
         public var locations: [Location]
-        /// For a composite feature, the single image findings it groups.
+        /// For a composite feature, the findings it is inferred from, by value or by reference.
         public var components: [Finding]
         public var modifiers: [DICOMSRModifier]
+        /// The content item identifier of the finding.
+        public var identifier: [Int] = []
+        /// The intent of its Rendering Intent; that of the finding or impression it belongs to when it has none.
+        public var intent: RenderingIntent?
+        /// Probability of cancer (111047), 0 to 100.
+        public var probabilityOfCancer: Double?
+        /// CAD Operating Point (111071), of a finding whose presentation is optional.
+        public var operatingPoint: Double?
+        /// Tracking Identifier (112039) and Tracking Unique Identifier (112040), TID 4108.
+        public var trackingIdentifier: String?
+        public var trackingUID: String?
+        /// The algorithm that found it, TID 4019.
+        public var algorithm: Algorithm?
+
+        public var category: Category { Category(type: type) }
+        /// Center (111010), TID 4021.
+        public var center: Location? { locations.first { $0.concept?.sameConcept(as: Codes.center) == true } }
+        /// Outline (111041), TID 4021.
+        public var outline: Location? { locations.first { $0.concept?.sameConcept(as: Codes.outline) == true } }
+        /// The image the finding lies on: that of its center, else of its first coordinates.
+        public var image: DICOMSRReference? { center?.image ?? locations.lazy.compactMap(\.image).first }
     }
 
     /// An algorithm of the report: Algorithm Name (111001), Algorithm Version (111003).
     public struct Algorithm: Sendable, Hashable {
         public var name: String
         public var version: String
+    }
+
+    /// An image of the Image Library (111028), TID 4020.
+    public struct Image: Sendable, Equatable {
+        public var reference: DICOMSRReference
+        /// Image Laterality (111027) and Image View (111031), as coded.
+        public var laterality: DICOMCode?
+        public var view: DICOMCode?
+        public var identifier: [Int]
+    }
+
+    /// A Detection Performed (111022, TID 4017) or an Analysis Performed (111004, TID 4018).
+    public struct Performed: Sendable, Equatable {
+        public var code: DICOMCode
+        /// Listed among the successful ones; else among the failed ones.
+        public var succeeded: Bool
+        public var algorithm: Algorithm?
+    }
+
+    /// What deviates from TID 4000 and its sub-templates; the report is still read.
+    public enum Issue: Sendable, Equatable {
+        /// The SOP class is not that of the kind of report.
+        case unexpectedSOPClass(String)
+        /// No Image Library (111028).
+        case noImageLibrary
+        /// A finding without Rendering Intent: that of its parent applies, when it has one.
+        case noRenderingIntent(finding: [Int])
+        /// A Rendering Intent outside CID 6034.
+        case unknownRenderingIntent(finding: [Int], code: DICOMCode)
+        /// A single image finding that needs a geometry (TID 4021) without a Center.
+        case noCenter(finding: [Int])
+        /// A Center whose Graphic Type is not POINT.
+        case centerNotAPoint(item: [Int], graphicType: String)
+        /// Graphic Data whose count of values does not fit its Graphic Type.
+        case unreadableGraphicData(item: [Int], graphicType: String, count: Int)
+        /// Coordinates without the image they were selected from.
+        case coordinatesWithoutImage(item: [Int])
+        /// A by-reference relationship to an item that is not in the tree, or not of the right kind.
+        case unresolvedReference(item: [Int], target: [Int])
+        /// Coordinates on an image that the Image Library does not list.
+        case imageNotInLibrary(item: [Int], sopInstanceUID: String)
     }
 
     public enum Codes {
@@ -60,6 +183,25 @@ public struct DICOMCADReport: Sendable {
         public static let certaintyOfFinding = dcm("111012", "Certainty of Finding")
         public static let algorithmName = dcm("111001", "Algorithm Name")
         public static let algorithmVersion = dcm("111003", "Algorithm Version")
+        public static let certaintyOfFeature = dcm("111011", "Certainty of Feature")
+        public static let probabilityOfCancer = dcm("111047", "Probability of cancer")
+        public static let operatingPoint = dcm("111071", "CAD Operating Point")
+        public static let center = dcm("111010", "Center")
+        public static let outline = dcm("111041", "Outline")
+        public static let imageLibrary = dcm("111028", "Image Library")
+        public static let imageLaterality = dcm("111027", "Image Laterality")
+        public static let imageView = dcm("111031", "Image View")
+        public static let individualImpression = dcm("111034", "Individual Impression/Recommendation")
+        public static let trackingIdentifier = dcm("112039", "Tracking Identifier")
+        public static let trackingUID = dcm("112040", "Tracking Unique Identifier")
+        public static let summaryOfDetections = dcm("111064", "Summary of Detections")
+        public static let summaryOfAnalyses = dcm("111065", "Summary of Analyses")
+        public static let successfulDetections = dcm("111063", "Successful Detections")
+        public static let failedDetections = dcm("111025", "Failed Detections")
+        public static let successfulAnalyses = dcm("111062", "Successful Analyses")
+        public static let failedAnalyses = dcm("111024", "Failed Analyses")
+        public static let detectionPerformed = dcm("111022", "Detection Performed")
+        public static let analysisPerformed = dcm("111004", "Analysis Performed")
     }
 
     public var kind: Kind
@@ -69,6 +211,26 @@ public struct DICOMCADReport: Sendable {
     /// The findings at the top: composite features with their components, and
     /// single image findings that belong to no composite feature.
     public var findings: [Finding]
+    /// The images of the Image Library.
+    public var images: [Image] = []
+    /// Summary of Detections (111064) and of Analyses (111065), CID 6042.
+    public var summaryOfDetections: DICOMCode?
+    public var summaryOfAnalyses: DICOMCode?
+    public var detections: [Performed] = []
+    public var analyses: [Performed] = []
+    public var issues: [Issue] = []
+
+    /// Every finding once, depth first: each composite feature before its components.
+    public var allFindings: [Finding] {
+        var seen = Set<[Int]>(), all: [Finding] = []
+        func add(_ finding: Finding) {
+            guard seen.insert(finding.identifier).inserted else { return }
+            all.append(finding)
+            finding.components.forEach(add)
+        }
+        findings.forEach(add)
+        return all
+    }
 
     /// Reads a CAD report: a document declaring TID 4000 or 4100, or whose
     /// root is a Mammography or Chest CAD Report.
@@ -81,53 +243,181 @@ public struct DICOMCADReport: Sendable {
         case (_, let title?) where title.sameConcept(as: Codes.chestCADReport): kind = .chest
         default: return nil
         }
-        let all = root.flattened().map(\.item)
+        var issues: [Issue] = []
+        let expected = kind == .mammography ? DICOMStructuredReport.mammographyCAD : DICOMStructuredReport.chestCAD
+        if document.sopClassUID != expected { issues.append(.unexpectedSOPClass(document.sopClassUID)) }
+        let flat = root.flattened()
+        let all = flat.map(\.item)
+        var byIdentifier: [[Int]: DICOMSRContentItem] = [:]
+        for (identifier, item) in flat { byIdentifier[identifier] = item }
         summary = all.first { $0.conceptName?.sameConcept(as: Codes.summary) == true }.flatMap {
             if case .code(let code) = $0.value { return code }
             return nil
         }
+        func algorithm(of item: DICOMSRContentItem) -> Algorithm? {
+            var name = item.text(of: Codes.algorithmName)
+            if name == nil, let code = item.code(of: Codes.algorithmName) { name = code.meaning.isEmpty ? code.value : code.meaning }
+            return name.map { Algorithm(name: $0, version: item.text(of: Codes.algorithmVersion) ?? "") }
+        }
         var algorithms: [Algorithm] = [], seen = Set<Algorithm>()
         for item in all {
-            guard let name = item.text(of: Codes.algorithmName) else { continue }
-            let algorithm = Algorithm(name: name, version: item.text(of: Codes.algorithmVersion) ?? "")
+            guard let algorithm = algorithm(of: item) else { continue }
             if seen.insert(algorithm).inserted { algorithms.append(algorithm) }
         }
         self.algorithms = algorithms
 
-        func isFinding(_ item: DICOMSRContentItem) -> Bool {
-            guard let concept = item.conceptName, case .code = item.value else { return false }
+        // The Image Library: its IMAGE items, in groups or not.
+        var images: [Image] = []
+        let libraries = root.children(named: Codes.imageLibrary)
+        if libraries.isEmpty, kind == .mammography { issues.append(.noImageLibrary) }
+        func collect(_ item: DICOMSRContentItem, _ identifier: [Int]) {
+            for (index, child) in item.children.enumerated() {
+                let id = identifier + [index + 1]
+                switch child.value {
+                case .image(let reference):
+                    images.append(Image(reference: reference, laterality: child.code(of: Codes.imageLaterality),
+                                        view: child.code(of: Codes.imageView), identifier: id))
+                case .container: collect(child, id)
+                default: break
+                }
+            }
+        }
+        for (index, child) in root.children.enumerated() where child.conceptName?.sameConcept(as: Codes.imageLibrary) == true {
+            collect(child, [1, index + 1])
+        }
+        self.images = images
+        let libraryUIDs = Set(images.map(\.reference.sopInstanceUID))
+
+        // The image of a coordinate: by value, or the IMAGE item it references.
+        func image(of item: DICOMSRContentItem, _ identifier: [Int]) -> DICOMSRReference? {
+            for child in item.children {
+                switch child.value {
+                case .image(let reference): return reference
+                case .reference(let target):
+                    if case .image(let reference)? = byIdentifier[target]?.value { return reference }
+                    issues.append(.unresolvedReference(item: identifier, target: target))
+                    return nil
+                default: continue
+                }
+            }
+            issues.append(.coordinatesWithoutImage(item: identifier))
+            return nil
+        }
+        func location(of child: DICOMSRContentItem, _ identifier: [Int]) -> Location? {
+            guard case .spatialCoordinates(let graphicType, let points) = child.value else { return nil }
+            let minimum = ["POINT": 2, "CIRCLE": 4, "ELLIPSE": 8, "POLYLINE": 4, "MULTIPOINT": 2][graphicType] ?? 2
+            if points.count % 2 != 0 || points.count < minimum || (graphicType == "POINT" && points.count != 2)
+                || (graphicType == "CIRCLE" && points.count != 4) || (graphicType == "ELLIPSE" && points.count != 8) {
+                issues.append(.unreadableGraphicData(item: identifier, graphicType: graphicType, count: points.count))
+            }
+            if child.conceptName?.sameConcept(as: Codes.center) == true, graphicType != "POINT" {
+                issues.append(.centerNotAPoint(item: identifier, graphicType: graphicType))
+            }
+            let reference = image(of: child, identifier)
+            if let reference, !libraryUIDs.isEmpty, !libraryUIDs.contains(reference.sopInstanceUID) {
+                issues.append(.imageNotInLibrary(item: identifier, sopInstanceUID: reference.sopInstanceUID))
+            }
+            return Location(concept: child.conceptName, graphicType: graphicType, points: points, image: reference, identifier: identifier)
+        }
+
+        func isFinding(_ item: DICOMSRContentItem?) -> Bool {
+            guard let item, let concept = item.conceptName, case .code = item.value else { return false }
             return concept.sameConcept(as: Codes.singleImageFinding) || concept.sameConcept(as: Codes.compositeFeature)
         }
-        func finding(_ item: DICOMSRContentItem) -> Finding {
+        func number(_ item: DICOMSRContentItem, _ concepts: DICOMCode...) -> Double? {
+            for concept in concepts {
+                if case .number(let value?, _, _)? = item.children(named: concept).first?.value { return value }
+            }
+            return nil
+        }
+        // Types for which TID 4006 requires no geometry.
+        let withoutGeometry = [DICOMCode("129715009", scheme: "SCT", meaning: "Breast composition"),
+                               Codes.dcm("111100", "Breast geometry"), Codes.dcm("111101", "Image Quality")]
+        var made: [[Int]: Finding] = [:]
+        func finding(_ item: DICOMSRContentItem, _ identifier: [Int], inherited: RenderingIntent?) -> Finding {
+            if let done = made[identifier] { return done }
             guard case .code(let type) = item.value else { preconditionFailure() }
-            var certainty: Double?
-            if case .number(let value?, _, _)? = item.children(named: Codes.certaintyOfFinding).first?.value { certainty = value }
-            let locations = item.children.compactMap { child -> Location? in
-                guard case .spatialCoordinates(let graphicType, let points) = child.value else { return nil }
-                let image = child.children.compactMap { grandchild -> DICOMSRReference? in
-                    if case .image(let reference) = grandchild.value { return reference }
-                    return nil
-                }.first
-                return Location(concept: child.conceptName, graphicType: graphicType, points: points, image: image)
+            let composite = item.conceptName?.sameConcept(as: Codes.compositeFeature) == true
+            let written = item.code(of: Codes.renderingIntent)
+            var intent = written.flatMap(RenderingIntent.init(code:))
+            if let written, intent == nil { issues.append(.unknownRenderingIntent(finding: identifier, code: written)) }
+            if written == nil { issues.append(.noRenderingIntent(finding: identifier)) }
+            if intent == nil { intent = inherited }
+            var locations: [Location] = [], components: [Finding] = []
+            for (index, child) in item.children.enumerated() {
+                let id = identifier + [index + 1]
+                if let location = location(of: child, id) { locations.append(location) }
+                if isFinding(child) { components.append(finding(child, id, inherited: intent)) }
+                if case .reference(let target) = child.value, ["INFERRED FROM", "CONTAINS"].contains(child.relationship ?? "") {
+                    if let referenced = byIdentifier[target], isFinding(referenced) {
+                        components.append(finding(referenced, target, inherited: intent))
+                    } else {
+                        issues.append(.unresolvedReference(item: id, target: target))
+                    }
+                }
             }
             let modifiers = item.children.compactMap { child -> DICOMSRModifier? in
                 guard ["HAS CONCEPT MOD", "HAS PROPERTIES"].contains(child.relationship ?? ""), let concept = child.conceptName,
                       !concept.sameConcept(as: Codes.renderingIntent), case .code(let value) = child.value else { return nil }
                 return DICOMSRModifier(concept: concept, value: value)
             }
-            return Finding(composite: item.conceptName?.sameConcept(as: Codes.compositeFeature) == true, type: type,
-                           renderingIntent: item.code(of: Codes.renderingIntent), certainty: certainty, locations: locations,
-                           components: item.children.filter(isFinding).map(finding), modifiers: modifiers)
+            if !composite, !locations.contains(where: { $0.concept?.sameConcept(as: Codes.center) == true }),
+               !withoutGeometry.contains(where: type.sameConcept(as:)) {
+                issues.append(.noCenter(finding: identifier))
+            }
+            var trackingUID: String?
+            if case .uidReference(let uid)? = item.children(named: Codes.trackingUID).first?.value { trackingUID = uid }
+            // CAD Operating Point: a property of the Rendering Intent, or of the finding.
+            let operatingPoint = item.children(named: Codes.renderingIntent).first.flatMap { number($0, Codes.operatingPoint) }
+                ?? number(item, Codes.operatingPoint)
+            let result = Finding(composite: composite, type: type, renderingIntent: written,
+                                 certainty: number(item, Codes.certaintyOfFinding, Codes.certaintyOfFeature),
+                                 locations: locations, components: components, modifiers: modifiers, identifier: identifier,
+                                 intent: intent, probabilityOfCancer: number(item, Codes.probabilityOfCancer),
+                                 operatingPoint: operatingPoint, trackingIdentifier: item.text(of: Codes.trackingIdentifier),
+                                 trackingUID: trackingUID, algorithm: algorithm(of: item))
+            made[identifier] = result
+            return result
         }
-        // Findings nested in a composite feature are listed under it only.
-        var top: [DICOMSRContentItem] = []
-        func walk(_ item: DICOMSRContentItem) {
-            for child in item.children {
-                if isFinding(child) { top.append(child) } else { walk(child) }
+        // Findings nested in a composite feature are listed under it only; an
+        // Individual Impression/Recommendation gives its intent to findings without one.
+        var top: [Finding] = []
+        func walk(_ item: DICOMSRContentItem, _ identifier: [Int], inherited: RenderingIntent?) {
+            for (index, child) in item.children.enumerated() {
+                let id = identifier + [index + 1]
+                if isFinding(child) {
+                    top.append(finding(child, id, inherited: inherited))
+                } else {
+                    let own = child.conceptName?.sameConcept(as: Codes.individualImpression) == true
+                        ? child.code(of: Codes.renderingIntent).flatMap(RenderingIntent.init(code:)) : nil
+                    walk(child, id, inherited: own ?? inherited)
+                }
             }
         }
-        walk(root)
-        findings = top.map(finding)
+        walk(root, [1], inherited: nil)
+        findings = top
+
+        // TID 4015 and 4016: what was attempted, and whether it succeeded.
+        func performed(_ summary: DICOMCode, _ successful: DICOMCode, _ failed: DICOMCode, _ concept: DICOMCode) -> (DICOMCode?, [Performed]) {
+            guard let item = root.children(named: summary).first else { return (nil, []) }
+            var code: DICOMCode?
+            if case .code(let value) = item.value { code = value }
+            var list: [Performed] = []
+            for (container, succeeded) in [(successful, true), (failed, false)] {
+                for group in item.children(named: container) {
+                    for entry in group.children(named: concept) {
+                        guard case .code(let value) = entry.value else { continue }
+                        list.append(Performed(code: value, succeeded: succeeded, algorithm: algorithm(of: entry)))
+                    }
+                }
+            }
+            return (code, list)
+        }
+        (summaryOfDetections, detections) = performed(Codes.summaryOfDetections, Codes.successfulDetections, Codes.failedDetections,
+                                                      Codes.detectionPerformed)
+        (summaryOfAnalyses, analyses) = performed(Codes.summaryOfAnalyses, Codes.successfulAnalyses, Codes.failedAnalyses,
+                                                  Codes.analysisPerformed)
+        self.issues = issues
     }
 }
 

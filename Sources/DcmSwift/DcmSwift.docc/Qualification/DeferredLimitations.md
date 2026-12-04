@@ -297,6 +297,14 @@ conformance without that evidence.
   builders; the projection X-ray, radiopharmaceutical and patient dose reports,
   Mammography and Chest CAD, and the ultrasound reports are read but not made.
   Other templates are written through the content tree.
+- Mammography CAD (TID 4000) is read for its findings, their intent,
+  certainty and geometry, not for every property of TID 4005 to 4014
+  (shape, margin, calcification type and the like are kept as coded
+  modifiers only), nor TID 4022 (findings incorporated from another report).
+  The category of a finding type comes from its SNOMED CT code; a code of
+  another scheme, such as the SNOMED RT codes of older files, is sorted by
+  the words of its meaning. The SCOORD3D of breast tomosynthesis CAD is not
+  read as geometry.
 - SR template validation (`DICOMSRTemplateValidator`) checks every template
   of PS3.16 Annex A, generated from the Standard. Not evaluated: MC and UC
   conditions on values or written as prose (490 of 742; such rows are
