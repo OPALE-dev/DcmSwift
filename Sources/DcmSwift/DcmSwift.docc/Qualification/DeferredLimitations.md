@@ -267,6 +267,16 @@ conformance without that evidence.
   Type of Detector Motion; the planes of reconstructed slices assume they
   follow row × column from the first Detector Information Item. No
   independent tool has been compared on vendor files.
+- NM quantitation (`DICOMNuclearMedicineQuantitation`): no time is given to
+  a frame of a gated image (GATED, GATED TOMO, RECON GATED TOMO), the share of
+  the cycle each time slot received not being written; the counts per second
+  of a reconstruction take the counts of its slices as those of the whole
+  acquisition, whatever the reconstruction did to them. The activity is that
+  of Units BQML or of a Real World Value Mapping in Bq/mL of the image itself,
+  not of a separate Real World Value Mapping object; nothing is decayed nor
+  corrected, Decay Correction and the radiopharmaceutical are read as written.
+  No SUV is calculated for NM (its Radionuclide Total Dose is in MBq). No
+  independent tool has been compared on vendor quantitative SPECT.
 - IOD validation (PS3.3) evaluates only the conditions that test attributes
   (about three in five), does not apply Defined Terms and Context Groups, and
   does not report attributes the IOD does not allow.

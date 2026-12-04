@@ -16,6 +16,8 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         Data(values.flatMap { [UInt8($0 & 0xFF), UInt8(($0 >> 8) & 0xFF)] })
     }
 
+    private func double(_ value: Double) -> Data { Data(withUnsafeBytes(of: value.bitPattern.littleEndian) { Array($0) }) }
+
     private func tag(_ code: String) -> DataTag { DataTag(withGroup: String(code.prefix(4)), element: String(code.suffix(4))) }
 
     /// An NM image of the vectors given, in that order in Frame Increment Pointer.
@@ -156,5 +158,120 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         let builder = DICOMDataSetBuilder()
         builder.set("NumberOfFrames", "3")
         XCTAssertNil(DICOMNuclearMedicineFrames(dataSet: builder.finish()))
+    }
+
+    // MARK: - Quantitation
+
+    /// A RECON TOMO image of two rotations, its projections of 20 s and 25 s.
+    private func reconstruction(fill: @escaping (DICOMDataSetBuilder) -> Void = { _ in }) -> DataSet {
+        image(type: "RECON TOMO", frames: 2, vectors: [(.slice, [1, 2])]) { builder in
+            builder.sequence("RotationInformationSequence", items: [(20_000.0, 60), (25_000, 30)].map { duration, frames in
+                { item in
+                    builder.set("ActualFrameDuration", [String(Int(duration))], in: item)
+                    builder.set("NumberOfFramesInRotation", self.words([frames]), vr: .US, in: item)
+                }
+            })
+            fill(builder)
+        }
+    }
+
+    func testCountsAndTheTimeOfAReconstruction() throws {
+        let quantitation = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: reconstruction()))
+        XCTAssertNil(quantitation.units)
+        XCTAssertTrue(quantitation.valuesAreCounts)
+        XCTAssertNil(quantitation.activity)
+        XCTAssertNil(quantitation.activity(ofModality: 12))
+        // 60 projections of 20 s, then 30 of 25 s.
+        let time = try quantitation.acquisitionTime()
+        XCTAssertEqual(time.seconds, 60 * 20 + 30 * 25, accuracy: 1e-9)
+        XCTAssertEqual(time.projections, 90)
+        XCTAssertEqual(time.frameDuration, (60 * 20_000 + 30 * 25_000) / 90, accuracy: 1e-9)
+        XCTAssertNotNil(quantitation.frames)
+        // Not an NM image.
+        let builder = DICOMDataSetBuilder()
+        builder.set("Modality", "PT")
+        XCTAssertNil(DICOMNuclearMedicineQuantitation(dataSet: builder.finish()))
+    }
+
+    func testActivityByUnitsOrByAMappingAndTheRadiopharmaceutical() throws {
+        let byUnits = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: reconstruction { builder in
+            builder.set("Units", "BQML")
+            builder.set("DecayCorrection", "START")
+            builder.set("CorrectedImage", ["ATTN", "SCAT", "DECY"])
+            builder.sequence("RadiopharmaceuticalInformationSequence", items: [{ item in
+                builder.set("Radiopharmaceutical", "Tc99m MDP", in: item)
+                builder.set("RadionuclideTotalDose", ["740"], in: item)
+                builder.set("RadionuclideHalfLife", ["21624"], in: item)
+                builder.set("RadiopharmaceuticalStartDateTime", "20261204083000", in: item)
+                builder.code("RadionuclideCodeSequence", DICOMCode("C-163A8", scheme: "SRT", meaning: "^99m^Technetium"), in: item)
+            }])
+        }))
+        XCTAssertEqual(byUnits.activity, .units)
+        XCTAssertFalse(byUnits.valuesAreCounts)
+        XCTAssertEqual(byUnits.activity(ofModality: 1500), 1500)
+        XCTAssertEqual(byUnits.decayCorrection, "START")
+        XCTAssertEqual(byUnits.correctedImage, ["ATTN", "SCAT", "DECY"])
+        XCTAssertEqual(byUnits.radiopharmaceuticals, [.init(name: "Tc99m MDP", radionuclide: "^99m^Technetium", totalDose: 740,
+                                                            halfLife: 21624, start: "20261204083000")])
+
+        // Counts mapped to Bq/ml, the stored values rescaled by 2: the rescale is undone before the mapping.
+        let byMapping = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: reconstruction { builder in
+            builder.set("Units", "CNTS")
+            builder.set("RescaleSlope", ["2"])
+            builder.set("RescaleIntercept", ["0"])
+            builder.sequence("RealWorldValueMappingSequence", items: [{ item in
+                builder.set("LUTLabel", "ratio", in: item)
+                builder.set("RealWorldValueSlope", self.double(0.5), vr: .FD, in: item)
+                builder.code("MeasurementUnitsCodeSequence", DICOMCode("{ratio}", scheme: "UCUM", meaning: "ratio"), in: item)
+            }, { item in
+                builder.set("LUTLabel", "activity", in: item)
+                builder.set("RealWorldValueSlope", self.double(12.5), vr: .FD, in: item)
+                builder.set("RealWorldValueIntercept", self.double(0), vr: .FD, in: item)
+                builder.code("MeasurementUnitsCodeSequence", DICOMCode("Bq/mL", scheme: "UCUM", meaning: "becquerels per milliliter"), in: item)
+            }])
+        }))
+        XCTAssertTrue(byMapping.valuesAreCounts)
+        guard case .mapping(let mapping)? = byMapping.activity else { return XCTFail("no mapping to Bq/ml") }
+        XCTAssertEqual(mapping.label, "activity")
+        XCTAssertEqual(try XCTUnwrap(byMapping.activity(ofModality: 40)), 250, accuracy: 1e-9)
+    }
+
+    func testTheTimeOfAFrameByImageTypeAndWhatRefusesIt() throws {
+        let still = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "STATIC", frames: 1, vectors: [(.energyWindow, [1]), (.detector, [1])]) { builder in
+            builder.set("ActualFrameDuration", ["300000"])
+        }))
+        XCTAssertEqual(try still.acquisitionTime().seconds, 300)
+        XCTAssertNil(try still.acquisitionTime().projections)
+
+        let dynamic = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "DYNAMIC", frames: 4, vectors: [(.energyWindow, [1, 1, 1, 1]), (.detector, [1, 1, 1, 1]),
+                                                  (.phase, [1, 1, 2, 2]), (.timeSlice, [1, 2, 1, 2])]) { builder in
+            builder.sequence("PhaseInformationSequence", items: [10_000.0, 60_000].map { duration in
+                { item in builder.set("ActualFrameDuration", [String(Int(duration))], in: item) }
+            })
+        }))
+        XCTAssertEqual(try dynamic.acquisitionTime(frame: 1).seconds, 10)
+        XCTAssertEqual(try dynamic.acquisitionTime(frame: 3).seconds, 60)
+
+        let tomo = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "TOMO", frames: 2, vectors: [(.energyWindow, [1, 1]), (.detector, [1, 1]), (.rotation, [1, 1]), (.angularView, [1, 2])]) { builder in
+            builder.sequence("RotationInformationSequence", items: [{ item in
+                builder.set("ActualFrameDuration", ["15000"], in: item)
+                builder.set("NumberOfFramesInRotation", self.words([2]), vr: .US, in: item)
+            }])
+        }))
+        XCTAssertEqual(try tomo.acquisitionTime(frame: 1).seconds, 15)
+
+        // A reconstruction without a duration, a duration of 0, a gated reconstruction.
+        let missing = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(type: "RECON TOMO", frames: 2, vectors: [(.slice, [1, 2])])))
+        XCTAssertThrowsError(try missing.acquisitionTime()) { XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .missing("RotationInformationSequence")) }
+        let zero = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "STATIC", frames: 1, vectors: [(.energyWindow, [1]), (.detector, [1])]) { builder in builder.set("ActualFrameDuration", ["0"]) }))
+        XCTAssertThrowsError(try zero.acquisitionTime()) { XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .invalid("ActualFrameDuration", "0.0")) }
+        let gated = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "RECON GATED TOMO", frames: 2, vectors: [(.rrInterval, [1, 1]), (.timeSlot, [1, 2]), (.slice, [1, 1])])))
+        XCTAssertThrowsError(try gated.acquisitionTime()) { XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .gated(.reconGatedTomo)) }
+        XCTAssertFalse(DICOMNuclearMedicineQuantitation.TimeRefusal.gated(.reconGatedTomo).description.isEmpty)
     }
 }

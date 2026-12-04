@@ -151,6 +151,8 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         public let frames: Int?
         /// Scan Arc (0018,1143), in degrees.
         public let scanArc: Double?
+        /// Actual Frame Duration (0018,1242): the time of each projection, in milliseconds.
+        public var frameDuration: Double? = nil
     }
 
     /// An Item of the Phase Information Sequence (0054,0032), PS3.3 C.8.4.14.
@@ -283,7 +285,7 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         rotations = items("RotationInformationSequence").map { item in
             Rotation(startAngle: item.doubles("StartAngle")?.first, angularStep: item.doubles("AngularStep")?.first,
                      direction: text(item, "RotationDirection")?.uppercased(), frames: item.integer("NumberOfFramesInRotation"),
-                     scanArc: item.doubles("ScanArc")?.first)
+                     scanArc: item.doubles("ScanArc")?.first, frameDuration: item.doubles("ActualFrameDuration")?.first)
         }
         phases = items("PhaseInformationSequence").map { item in
             Phase(delay: item.doubles("PhaseDelay")?.first, frameDuration: item.doubles("ActualFrameDuration")?.first,
