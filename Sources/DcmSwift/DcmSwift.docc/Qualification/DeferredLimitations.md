@@ -287,6 +287,14 @@ conformance without that evidence.
   the application. Selector values of OB, OD, OF, OL, OW and UN are
   reported, not read. The Hanging Protocol Query/Retrieve
   information models (PS3.4 U) are not offered.
+- Teeth of dental images (`DICOMTooth`, `DICOMDentalAnatomy`) are read, not
+  validated: a code outside CID 4018, 4019 and 4025 is read by its scheme
+  when its designator names ISO 3950, FDI or the Universal system, and else
+  by the English words of its Code Meaning; other notations (Palmer,
+  Haderup) and supernumerary teeth in ISO 3950 are not read. The teeth a
+  region and its modifiers imply are the library's reading, the Standard
+  does not define it. Primary Anatomic Structure Modifier Sequence (surfaces,
+  roots) is not read.
 - TID 2000 to HL7 CDA R2 follows the PS3.20 mapping without writing the
   PS3.20 or C-CDA template identifiers, so no conformance to those templates
   is claimed; reading a CDA keeps the section narrative only. AIM (PS3.21) is
