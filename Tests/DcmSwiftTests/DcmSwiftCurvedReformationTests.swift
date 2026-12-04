@@ -188,4 +188,29 @@ final class DcmSwiftCurvedReformationTests: XCTestCase {
         for (a, b) in zip(points, points.dropFirst()) { XCTAssertLessThan(hypot(b[0] - a[0], b[1] - a[1]), 20) }
         XCTAssertTrue(volume.angularCenterline(slices: 0...5, threshold: 500).isEmpty)
     }
+
+    /// The same horseshoe acquired in coronal slices: its centerline through its rows, those of the patient's height,
+    /// is the one found through the axial slices.
+    func testTheCenterlineAlongAnotherAxisOfAStackAcquiredAcrossTheArch() throws {
+        let axial = try horseshoe()
+        // Rows along x, columns down along z; the slices go forward along y.
+        let first = try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: [-40, -40, 20], orientation: [1, 0, 0, 0, 0, -1])),
+                                                    columns: 81, rows: 41, rowSpacing: 1, columnSpacing: 1, frameOfReferenceUID: "1.2.3"))
+        var values = [Float](repeating: 0, count: 81 * 41 * 81)
+        for s in 0..<81 { for r in 0..<41 { for c in 0..<81 {
+            // The voxel of the axial stack at the same point: x = c − 40, y = s − 40, z = 20 − r.
+            values[(s * 41 + r) * 81 + c] = axial.value(column: c, row: s, slice: 40 - r)
+        } } }
+        let coronal = DICOMVolume(first: first, depth: 81, sliceSpacing: 1, values: values)
+        XCTAssertEqual(coronal.first.plane.normal.map { ($0 * 1e9).rounded() / 1e9 }, [0, 1, 0])
+        // Rows 15 to 25 are the heights of the axial slices 15 to 25.
+        let expected = axial.angularCenterline(slices: 15...25, threshold: 500)
+        let found = coronal.angularCenterline(along: .row, slices: 15...25, threshold: 500)
+        XCTAssertEqual(found.count, expected.count)
+        for (a, b) in zip(found, expected) {
+            for axis in 0..<3 { XCTAssertEqual(a[axis], b[axis], accuracy: 1e-9) }
+        }
+        // Through its columns, those of x: no band around a center of the sagittal planes.
+        XCTAssertNotEqual(coronal.angularCenterline(along: .column, slices: 38...42, threshold: 500).count, expected.count)
+    }
 }

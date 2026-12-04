@@ -94,6 +94,45 @@ final class DcmSwiftStructuredReportTests: XCTestCase {
         XCTAssertEqual(kept.root.children.last?.children.first?.children.last?.children.first?.value.valueType, "SCOORD")
     }
 
+    /// A curve drawn in a volume: its path in the patient contained by its group (TID 1501 row 10e), its length
+    /// measured along it, and its finding site with a laterality.
+    func testAPathInThePatientIsContainedByItsGroup() throws {
+        let image = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        let mm = DICOMCode("mm", scheme: "UCUM", meaning: "mm")
+        let length = DICOMCode("410668003", scheme: "SCT", meaning: "Length")
+        let path = DICOMCode("121055", scheme: "DCM", meaning: "Path")
+        let points: [Double] = [-20.5, 3.25, -40, -10, 12.5, -41.75, 0, 18, -42, 12.125, 11, -41]
+        var canal = DICOMMeasurementReport.Group(trackingIdentifier: "Canal 1", trackingUID: "1.2.826.0.1.3680043.10.1.7",
+                                                 finding: DICOMCode("130490", scheme: "DCM", meaning: "Centerline"),
+                                                 findingSite: DICOMCode("91609006", scheme: "SCT", meaning: "Mandible"),
+                                                 measurements: [.init(concept: length, value: 37.5, units: mm)])
+        canal.laterality = DICOMCode("7771000", scheme: "SCT", meaning: "Left")
+        canal.spatialContent = [.init(concept: path, region: .init(graphicType: "POLYLINE", points: points,
+                                                                   frameOfReferenceUID: "1.2.826.0.1.3680043.10.1.9"))]
+        let report = DICOMMeasurementReport(procedure: DICOMCode("77477000", scheme: "SCT", meaning: "CT"), observerName: "Doe^John", groups: [canal])
+        XCTAssertEqual(DICOMSRTemplateValidator.validate(report.document()), [])
+        let dataSet = report.document().dataSet(context: image)
+        XCTAssertEqual(dataSet.string(forTag: "SOPClassUID"), DICOMStructuredReport.comprehensive3DSR)
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+
+        let document = try XCTUnwrap(DICOMStructuredReport(dataSet: dataSet))
+        let read = try XCTUnwrap(DICOMMeasurementReport(document: document)).groups
+        XCTAssertEqual(read.count, 1)
+        XCTAssertEqual(read.first?.spatialContent, canal.spatialContent, "points exact in single precision")
+        XCTAssertNil(read.first?.spatialRegion, "the length is not inferred from the path")
+        XCTAssertEqual(read.first?.laterality?.value, "7771000")
+        XCTAssertEqual(read.first?.findingSite?.value, "91609006")
+        XCTAssertEqual(read.first?.finding?.value, "130490")
+        XCTAssertEqual(read.first?.trackingUID, "1.2.826.0.1.3680043.10.1.7")
+        XCTAssertEqual(read.first?.measurements.first?.value, 37.5)
+        // A laterality without a finding site is not written.
+        var alone = canal
+        alone.findingSite = nil
+        let without = DICOMMeasurementReport(procedure: report.procedure, observerName: "", groups: [alone]).document()
+        XCTAssertNil(DICOMMeasurementReport(document: without)?.groups.first?.laterality)
+    }
+
     func testEveryValueTypeRoundTrips() throws {
         let concept = DICOMCode("121071", scheme: "DCM", meaning: "Finding")
         let image = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUID: "1.2.3", frames: [2])
