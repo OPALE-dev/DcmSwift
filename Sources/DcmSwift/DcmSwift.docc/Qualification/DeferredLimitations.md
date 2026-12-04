@@ -287,6 +287,11 @@ conformance without that evidence.
   the application. Selector values of OB, OD, OF, OL, OW and UN are
   reported, not read. The Hanging Protocol Query/Retrieve
   information models (PS3.4 U) are not offered.
+- The view of a mammogram is read from the View Code Sequence at the top
+  level of the Data Set, not from per-frame functional groups of
+  multi-frame breast images; SNOMED RT codes of older files are known for
+  the views of CID 4014, the modifiers of CID 4015 by their SNOMED CT code
+  or their meaning only.
 - TID 2000 to HL7 CDA R2 follows the PS3.20 mapping without writing the
   PS3.20 or C-CDA template identifiers, so no conformance to those templates
   is claimed; reading a CDA keeps the section narrative only. AIM (PS3.21) is
