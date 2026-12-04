@@ -121,6 +121,19 @@ public enum DICOMCapabilities {
             )
         }
 
+        if uid == TransferSyntax.privateGEImplicitVRBigEndianPixelData {
+            // A vendor's syntax: read and converted, never written or proposed.
+            return TransferSyntaxCapability(
+                uid: uid,
+                canReadDataset: true,
+                canWriteDataset: false,
+                canPreservePixelData: true,
+                canDecodePixelData: false,
+                canEncodePixelData: false,
+                canNegotiateForDIMSE: false
+            )
+        }
+
         if nativeUIDs.contains(uid) {
             return TransferSyntaxCapability(
                 uid: uid,

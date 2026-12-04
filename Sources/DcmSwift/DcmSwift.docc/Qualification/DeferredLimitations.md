@@ -26,6 +26,10 @@ conformance without that evidence.
   new two-byte characters, so their former private-use characters are not
   encodable. Exchange of DcmSwift-encoded ISO 2022 text with DCMTK or devices
   has not been qualified beyond decoding their sample files.
+- The GE private Transfer Syntax 1.2.840.113619.5.2 is read and converted,
+  not written: an instance in it is saved in a standard syntax. Its 8-bit
+  Pixel Data is read in stored order, as GDCM does; DCMTK swaps it by words.
+  Other private syntaxes are refused.
 - Private dictionary: community definitions (GDCM, DCMTK), not normative and
   not checked against vendor Conformance Statements. A private Sequence of
   defined length stays UN in Implicit VR. The Siemens CSA header and the GE

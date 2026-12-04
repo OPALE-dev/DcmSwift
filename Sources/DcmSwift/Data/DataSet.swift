@@ -22,6 +22,9 @@ import FoundationXML
 public class DataSet: DicomObject {
     public var transferSyntax:TransferSyntax!
     public var fileMetaInformationGroupLength       = 0
+    /// Whether the File Meta Information was read in Implicit VR: PS3.10 7.1
+    /// requires Explicit VR Little Endian, some old writers (GE) did not.
+    public internal(set) var fileMetaInformationIsImplicitVR = false
     public var vrMethod:VRMethod                    = .Explicit
     public var byteOrder:ByteOrder                  = .LittleEndian
     public var forceExplicit:Bool                   = false

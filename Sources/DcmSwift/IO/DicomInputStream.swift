@@ -33,6 +33,11 @@ public class DicomInputStream: OffsetInputStream {
     private var checksImplicitVR        = false
     /// Set when that detection switched the data set to Implicit VR.
     private var detectedImplicitVR      = false
+    /// The File Meta Information: whether its first element was looked at,
+    /// and whether it turned out to be Implicit VR (PS3.10 7.1 says Explicit
+    /// VR Little Endian; some old GE writers did not follow it).
+    private var checkedFileMetaVR       = false
+    private var fileMetaIsImplicitVR    = false
     /// Set by `readPartialDataset`: keep what precedes an unreadable element.
     private var keepsPartialDataSet     = false
 
@@ -84,6 +89,8 @@ public class DicomInputStream: OffsetInputStream {
         self.open()
         defer { self.close() }
         readFailure = nil
+        checkedFileMetaVR = false
+        fileMetaIsImplicitVR = false
         decodedElementCount = 0
         decodedItemCount = 0
         decodedFragmentCount = 0
@@ -547,7 +554,7 @@ public class DicomInputStream: OffsetInputStream {
         element.startOffset     = startOffset
         
         // enforce Explicit for group 0002 (Meta Info Header)
-        element.vrMethod        = element.group == "0002" ? .Explicit : vrMethod
+        element.vrMethod        = element.group == "0002" ? (fileMetaIsImplicitVR ? .Implicit : .Explicit) : vrMethod
         
         // enforce Little Endian for group 0002 (Meta Info Header)
         element.byteOrder       = element.group == "0002" ? .LittleEndian : order
@@ -559,7 +566,9 @@ public class DicomInputStream: OffsetInputStream {
         // same way).
         var prefetchedVR: Data?
         var headerRead = false
-        if checksImplicitVR, element.group != "0002", element.vrMethod == .Explicit {
+        let checksFileMeta = element.group == "0002" && hasPreamble && !checkedFileMetaVR
+        if checksFileMeta { checkedFileMetaVR = true }
+        if checksFileMeta || (checksImplicitVR && element.group != "0002" && element.vrMethod == .Explicit) {
             guard let vrBytes = read(length: 2) else {
                 return readError(forLength: 0, element: element, diagnostic: DICOMDiagnostic(.truncatedHeader, "\(tag)"))
             }
@@ -571,9 +580,15 @@ public class DicomInputStream: OffsetInputStream {
                 }
                 let bytes = [UInt8](vrBytes + rest)
                 let length = UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24
-                Logger.warning("The data set is labelled Explicit VR but encoded in Implicit VR; reading it as Implicit VR")
-                detectedImplicitVR = true
-                self.vrMethod = .Implicit
+                if checksFileMeta {
+                    Logger.warning("The File Meta Information is encoded in Implicit VR (PS3.10 7.1); reading it as such")
+                    fileMetaIsImplicitVR = true
+                    dataset?.fileMetaInformationIsImplicitVR = true
+                } else {
+                    Logger.warning("The data set is labelled Explicit VR but encoded in Implicit VR; reading it as Implicit VR")
+                    detectedImplicitVR = true
+                    self.vrMethod = .Implicit
+                }
                 element.vrMethod = .Implicit
                 element.vr = readVR(element: element, vrMethod: .Implicit) ?? .UN
                 element.lengthOffset = offset - 4
@@ -611,6 +626,15 @@ public class DicomInputStream: OffsetInputStream {
         // suggested.
         if element.tagCode() == "7fe00010", element.length == -1, element.vr == .OW, element.vrMethod == .Implicit {
             element.vr = .OB
+        }
+        // The GE private syntax: Pixel Data alone is Big Endian. Its cells are
+        // swapped when wider than a byte; 8-bit samples are stored in order
+        // (as GDCM reads them), not as swapped 16-bit words.
+        if parent == nil, element.group == "7fe0", element.element == "0010", element.length > 0,
+           dataset?.transferSyntax?.tsUID == TransferSyntax.privateGEImplicitVRBigEndianPixelData,
+           let bits = dataset?.datasetElements.last(where: { $0.tagCode() == "00280100" }),
+           bits.data.count >= 2, bits.data.toUInt16(byteOrder: bits.byteOrder) > 8 {
+            element.byteOrder = .BigEndian
         }
         
         

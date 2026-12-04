@@ -148,6 +148,8 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     // MARK: Encoding (ValidationResult)
 
     case noPreamble = "No prefix header was found"
+    case implicitFileMeta = "File Meta Information is encoded in Implicit VR; it shall be Explicit VR Little Endian (PS3.10 7.1)"
+    case privateTransferSyntax = "Transfer Syntax %1$@ is private (%2$@), not a DICOM Transfer Syntax (PS3.5 10)"
     case groupLengthMismatch = "File Meta Information Group Length is %1$@ but the group holds %2$@ bytes (PS3.10 7.1)"
     case duplicateElement = "Data Element %1$@ appears more than once (PS3.5 7.1)"
     case tagsNotAscending = "Data Element %1$@ follows %2$@: tags are not in ascending order (PS3.5 7.1)"

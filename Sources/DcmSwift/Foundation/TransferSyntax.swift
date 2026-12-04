@@ -216,6 +216,25 @@ public class TransferSyntax: CustomStringConvertible, Equatable {
     public static let JPEGXL = "1.2.840.10008.1.2.4.112"
     
     
+    /// GE private "Implicit VR Big Endian": the Data Set is Implicit VR Little
+    /// Endian and only Pixel Data is Big Endian. Not a DICOM Transfer Syntax
+    /// (the UID is GE's); old GE systems (DLX, Advantage) wrote it to media.
+    /// Read, and converted to a standard syntax; never written or negotiated.
+    public static let privateGEImplicitVRBigEndianPixelData = "1.2.840.113619.5.2"
+
+    /// Transfer Syntaxes outside the DICOM registry that DcmSwift reads.
+    public static let privateTransferSyntaxes: [String: String] = [
+        privateGEImplicitVRBigEndianPixelData: "GE Private Implicit VR Little Endian, Big Endian Pixel Data"
+    ]
+
+    /// Whether the syntax is a vendor's, outside the DICOM registry.
+    public var isPrivate: Bool { TransferSyntax.privateTransferSyntaxes[tsUID] != nil }
+
+    /// The byte order of Pixel Data cells wider than a byte: that of the Data Set, except in the GE private syntax.
+    public var pixelDataByteOrder: ByteOrder {
+        tsUID == TransferSyntax.privateGEImplicitVRBigEndianPixelData ? .BigEndian : byteOrder
+    }
+
     public var tsUID:String         = "1.2.840.10008.1.2.1"
     public var tsName:String        = DicomSpec.shared.nameForUID(withUID: "1.2.840.10008.1.2.1")
     
@@ -223,6 +242,13 @@ public class TransferSyntax: CustomStringConvertible, Equatable {
     var byteOrder:ByteOrder         = .LittleEndian
     
     public init?(_ transferSyntax:String) {
+        if let name = TransferSyntax.privateTransferSyntaxes[transferSyntax] {
+            tsUID = transferSyntax
+            tsName = name
+            vrMethod = .Implicit
+            byteOrder = .LittleEndian
+            return
+        }
         if !DicomSpec.shared.isKnown(transferSyntax: transferSyntax) {
             return nil
         }

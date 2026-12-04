@@ -677,6 +677,14 @@ public class DicomSpec: NSObject, XMLParserDelegate {
 
         // (0002,0000): the bytes of the group after it.
         let meta = dataset.metaInformationHeaderElements
+        if dataset.fileMetaInformationIsImplicitVR, let first = meta.min(by: { $0.startOffset < $1.startOffset }) {
+            results.append(ValidationResult(first, diagnostic: DICOMDiagnostic(.implicitFileMeta), severity: .Error))
+        }
+        if let syntax = dataset.transferSyntax, syntax.isPrivate,
+           let element = meta.first(where: { $0.tagCode() == "00020010" }) {
+            results.append(ValidationResult(
+                element, diagnostic: DICOMDiagnostic(.privateTransferSyntax, syntax.tsUID, syntax.tsName), severity: .Warning))
+        }
         if let groupLength = meta.first(where: { $0.element == "0000" }),
            let declared = (groupLength.value as? UInt32).map(Int.init),
            let last = meta.filter({ $0 !== groupLength }).map(\.endOffset).max(), last > groupLength.endOffset {
