@@ -66,6 +66,17 @@ extension DICOMVolume {
         public let spacing: Double
         public let count: Int
 
+        /// Parallel planes evenly spaced along the normal of the first.
+        ///
+        /// - Parameter first: the first plane.
+        /// - Parameter spacing: the distance between two planes, in millimeters.
+        /// - Parameter count: the planes.
+        public init(first: DICOMImageGeometry, spacing: Double, count: Int) {
+            self.first = first
+            self.spacing = spacing
+            self.count = count
+        }
+
         /// The geometry of a plane, from 0; planes beyond the stack are given as well.
         public func geometry(at index: Int) -> DICOMImageGeometry {
             let normal = first.plane.normal
