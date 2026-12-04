@@ -267,6 +267,11 @@ conformance without that evidence.
   Type of Detector Motion; the planes of reconstructed slices assume they
   follow row × column from the first Detector Information Item. No
   independent tool has been compared on vendor files.
+- Frame on an axis (`DICOMAxisFrame`): geometry only. The two points and the
+  reference direction are the caller's; no organ is found nor its axis fitted
+  (no automatic reorientation of a heart), and the planes are sampled
+  trilinearly by `DICOMVolume.values(on:)`, one voxel thick. Not compared with
+  an independent reorientation tool.
 - NM quantitation (`DICOMNuclearMedicineQuantitation`): no time is given to
   a frame of a gated image (GATED, GATED TOMO, RECON GATED TOMO), the share of
   the cycle each time slot received not being written; the counts per second

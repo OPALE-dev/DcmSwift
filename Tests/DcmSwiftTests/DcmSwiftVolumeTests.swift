@@ -167,6 +167,77 @@ final class DcmSwiftVolumeTests: XCTestCase {
         for (a, b) in zip(DICOMImagePlane.rotated([1, 0, 0], about: [0, 0, 2], by: .pi / 2), [0.0, 1, 0]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
     }
 
+    func testAFrameOnAnAxisAndThePlanesAcrossItAndHoldingIt() throws {
+        // A tube of radius 6 mm about an axis from (−8, −6, −4) to (8, 6, 4), closed at its end by a cap: tilted about every axis.
+        let start = [-8.0, -6, -4], end = [8.0, 6, 4]
+        let frame = try XCTUnwrap(DICOMAxisFrame(from: start, to: end, toward: [0, -1, 0]))
+        XCTAssertEqual(frame.length, (16.0 * 16 + 12 * 12 + 8 * 8).squareRoot(), accuracy: 1e-12)
+        for (a, b) in zip(frame.center, [0.0, 0, 0]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        // Orthonormal and right-handed; the first direction is the reference made orthogonal to the axis.
+        func dot(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map(*).reduce(0, +) }
+        for v in [frame.axis, frame.first, frame.second] { XCTAssertEqual(dot(v, v), 1, accuracy: 1e-12) }
+        XCTAssertEqual(dot(frame.axis, frame.first), 0, accuracy: 1e-12)
+        XCTAssertEqual(dot(frame.axis, frame.second), 0, accuracy: 1e-12)
+        XCTAssertEqual(dot(frame.first, frame.second), 0, accuracy: 1e-12)
+        XCTAssertLessThan(frame.first[1], 0)
+        let reference = [0.0, -1, 0], along = dot(reference, frame.axis)
+        XCTAssertEqual(dot(frame.first, zip(reference, frame.axis).map { $0 - $1 * along }),
+                       (1 - along * along).squareRoot(), accuracy: 1e-12)
+        let corner = frame.point(along: 3, first: -2, second: 5)
+        for (a, b) in zip(frame.coordinates(of: corner), [3.0, -2, 5]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        for (a, b) in zip(frame.point(along: frame.length / 2), end) { XCTAssertEqual(a, b, accuracy: 1e-12) }
+        XCTAssertNil(DICOMAxisFrame(from: start, to: start, toward: [0, 1, 0]))
+        XCTAssertNil(DICOMAxisFrame(from: start, to: end, toward: [2, 1.5, 1]))
+        XCTAssertNil(DICOMAxisFrame(from: [0, 0], to: end, toward: [0, 1, 0]))
+
+        let first = try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: [-20, -20, -20], orientation: [1, 0, 0, 0, 1, 0])),
+                                                    columns: 41, rows: 41, rowSpacing: 1, columnSpacing: 1, frameOfReferenceUID: "1.2.3"))
+        var values = [Float](repeating: 0, count: 41 * 41 * 41)
+        for s in 0..<41 { for r in 0..<41 { for c in 0..<41 {
+            let q = frame.coordinates(of: [Double(c) - 20, Double(r) - 20, Double(s) - 20])
+            values[(s * 41 + r) * 41 + c] = abs(q[0]) <= 10 && (q[1] * q[1] + q[2] * q[2]).squareRoot() <= 6 ? 100 : 0
+        } } }
+        let volume = DICOMVolume(first: first, depth: 41, sliceSpacing: 1, values: values)
+
+        // Across the axis, from its end back to its start: rows along −second, columns along −first, the normal −axis.
+        let across = try XCTUnwrap(frame.planes(row: frame.second.map { -$0 }, column: frame.first.map { -$0 },
+                                                from: -frame.length / 2, to: frame.length / 2, count: 5, size: 30, pixelSpacing: 1,
+                                                frameOfReferenceUID: "1.2.3"))
+        XCTAssertEqual(across.count, 5)
+        XCTAssertEqual(across.spacing, frame.length / 4, accuracy: 1e-12)
+        XCTAssertEqual(across.first.columns, 31)
+        XCTAssertEqual(across.first.frameOfReferenceUID, "1.2.3")
+        for (a, b) in zip(across.first.plane.normal, frame.axis) { XCTAssertEqual(a, -b, accuracy: 1e-12) }
+        // The first plane is centered on the end, the last on the start; the middle one cuts the tube as a disc on its center.
+        for (index, point) in [(0, end), (4, start)] {
+            let center = across.geometry(at: index).patientPosition(of: .init(column: 15, row: 15))
+            for (a, b) in zip(center, point) { XCTAssertEqual(a, b, accuracy: 1e-9) }
+        }
+        let middle = volume.values(on: across.geometry(at: 2))
+        XCTAssertEqual(middle.values[15 * 31 + 15], 100, accuracy: 1e-3)
+        XCTAssertEqual(middle.values[15 * 31 + 15 + 4], 100, accuracy: 1e-3)
+        XCTAssertEqual(middle.values[(15 + 4) * 31 + 15], 100, accuracy: 1e-3)
+        XCTAssertEqual(middle.values[15 * 31 + 15 + 9], 0, accuracy: 1e-3)
+
+        // Holding the axis, from one side to the other along `second`: the tube lies along the rows of the middle plane.
+        let holding = try XCTUnwrap(frame.planes(row: frame.axis, column: frame.first.map { -$0 }, from: -4, to: 4, count: 3,
+                                                 size: 30, pixelSpacing: 1))
+        for (a, b) in zip(holding.first.plane.normal, frame.second) { XCTAssertEqual(a, -b, accuracy: 1e-12) }
+        let band = volume.values(on: holding.geometry(at: 1))
+        for column in [7, 15, 23] { XCTAssertEqual(band.values[15 * 31 + column], 100, accuracy: 1e-3) }
+        XCTAssertEqual(band.values[(15 + 9) * 31 + 15], 0, accuracy: 1e-3)
+        XCTAssertEqual(band.values[15 * 31 + 29], 0, accuracy: 1e-3)
+        // The center of the first plane is the middle of the axis moved 4 mm toward `second`.
+        let side = holding.geometry(at: 0).patientPosition(of: .init(column: 15, row: 15))
+        for (a, b) in zip(frame.coordinates(of: side), [0.0, 0, 4]) { XCTAssertEqual(a, b, accuracy: 1e-9) }
+
+        // One plane alone, at its distance; nothing for directions not orthogonal, distances out of order or no size.
+        XCTAssertEqual(frame.planes(row: frame.first, column: frame.second, from: 2, to: 2, count: 1, size: 10, pixelSpacing: 2)?.count, 1)
+        XCTAssertNil(frame.planes(row: frame.first, column: frame.first, from: 0, to: 1, count: 2, size: 10, pixelSpacing: 1))
+        XCTAssertNil(frame.planes(row: frame.first, column: frame.second, from: 1, to: 0, count: 2, size: 10, pixelSpacing: 1))
+        XCTAssertNil(frame.planes(row: frame.first, column: frame.second, from: 0, to: 1, count: 2, size: 0, pixelSpacing: 1))
+    }
+
     func testSectionsAlongEachAxisAreTheVoxelsTheyCross() throws {
         // Given out of order: the volume follows the position, 3 mm apart.
         let volume = try volume([6, 0, 9, 3])
