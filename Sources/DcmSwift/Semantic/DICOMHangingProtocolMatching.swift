@@ -233,6 +233,11 @@ extension DICOMHangingProtocol {
     public struct Match: Sendable, Equatable {
         public var definition: Int
         public var criteria: [Criterion]
+
+        public init(definition: Int, criteria: [Criterion]) {
+            self.definition = definition
+            self.criteria = criteria
+        }
     }
 
     /// Whether a study is one the protocol is for: one Item of its Hanging Protocol Definition Sequence
