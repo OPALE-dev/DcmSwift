@@ -8,7 +8,9 @@
 //  (0018,5101) when the codes are missing. The ACR abbreviation of the view
 //  (“RMLO”, “LCC SPOT MAG”), and what deviates from the IOD: no code, a
 //  code outside the context group, a View Position that says another view,
-//  a missing laterality. The intent of a projection image, For Presentation
+//  a missing laterality. In a multi-frame breast image (Breast
+//  Tomosynthesis, Breast Projection X-Ray), the view code a Functional
+//  Group of the frame holds comes first. The intent of a projection image, For Presentation
 //  or For Processing (C.8.11.1.1.1), from Presentation Intent Type or the
 //  SOP class.
 //
@@ -145,16 +147,20 @@ public struct DICOMMammographyView: Sendable, Equatable {
     /// View Position, as written; nil when absent or empty.
     public let viewPosition: String?
     public let source: Source?
+    /// Where View Code Sequence was read: a Functional Group of the frame, the shared ones, or the top level.
+    public let viewCodeSource: DICOMFunctionalGroups.Source?
     public let deviations: [Deviation]
 
     public init(laterality: String?, view: View?, modifiers: [Modifier] = [], viewCode: DICOMCode? = nil,
-                viewPosition: String? = nil, source: Source? = nil, deviations: [Deviation] = []) {
+                viewPosition: String? = nil, source: Source? = nil, viewCodeSource: DICOMFunctionalGroups.Source? = nil,
+                deviations: [Deviation] = []) {
         self.laterality = laterality
         self.view = view
         self.modifiers = modifiers
         self.viewCode = viewCode
         self.viewPosition = viewPosition
         self.source = source
+        self.viewCodeSource = viewCodeSource
         self.deviations = deviations
     }
 
@@ -203,12 +209,16 @@ public struct DICOMMammographyView: Sendable, Equatable {
     /// mammography, nor of a view of CID 4014.
     /// - Parameters:
     ///   - dataSet: the image.
-    ///   - frame: the frame, from 0, for its Frame Laterality.
+    ///   - frame: the frame, from 0: its Frame Laterality, and the View Code Sequence a Functional Group of the
+    ///     frame holds, else the shared Functional Groups, else the top level of the Data Set.
     public static func of(_ dataSet: DataSet, frame: Int = 0) -> DICOMMammographyView? {
         let scope = DICOMAttributeScope(dataset: dataSet)
         let modality = scope.strings("Modality").first?.uppercased() ?? ""
         let sopClass = scope.strings("SOPClassUID").first ?? ""
-        let item = scope.items("ViewCodeSequence").first
+        let framed = DICOMFunctionalGroups(dataSet: dataSet).macro(holding: "ViewCodeSequence", frame: frame)
+        let viewScope = framed.map { DICOMAttributeScope(item: $0.item) } ?? scope
+        let item = viewScope.items("ViewCodeSequence").first
+        let viewCodeSource: DICOMFunctionalGroups.Source? = item == nil ? nil : framed?.source ?? .dataSet
         let code = item.flatMap(DICOMCode.init(item:))
         let found = code.flatMap(view(of:))
         guard modality == "MG" || sopClasses.contains(sopClass) || found?.isOfContextGroup == true else { return nil }
@@ -229,7 +239,7 @@ public struct DICOMMammographyView: Sendable, Equatable {
         // The modifiers nested in the view code, else at the top level as some modalities write them.
         let modifierItems = item.map { DICOMAttributeScope(item: $0).items("ViewModifierCodeSequence") } ?? []
         var modifiers: [Modifier] = []
-        for modifierCode in (modifierItems.isEmpty ? scope.items("ViewModifierCodeSequence") : modifierItems).compactMap(DICOMCode.init(item:)) {
+        for modifierCode in (modifierItems.isEmpty ? viewScope.items("ViewModifierCodeSequence") : modifierItems).compactMap(DICOMCode.init(item:)) {
             let read = modifier(of: modifierCode)
             if read?.isOfContextGroup != true { deviations.append(.modifierOutsideContextGroup(modifierCode)) }
             if let read, !modifiers.contains(read.modifier) { modifiers.append(read.modifier) }
@@ -242,7 +252,7 @@ public struct DICOMMammographyView: Sendable, Equatable {
         if !image.isEmpty, !series.isEmpty, image != series { deviations.append(.lateralityDisagrees(image: image, series: series)) }
 
         return DICOMMammographyView(laterality: laterality, view: shown, modifiers: modifiers, viewCode: code, viewPosition: position,
-                                    source: source, deviations: deviations)
+                                    source: source, viewCodeSource: viewCodeSource, deviations: deviations)
     }
 }
 

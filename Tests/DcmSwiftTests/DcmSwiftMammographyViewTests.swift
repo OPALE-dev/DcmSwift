@@ -113,4 +113,85 @@ final class DcmSwiftMammographyViewTests: XCTestCase {
         XCTAssertEqual(DICOMPresentationIntent.ofSOPClass("1.2.840.10008.5.1.4.1.1.1.1.1"), .forProcessing)
         XCTAssertNil(DICOMPresentationIntent.ofSOPClass("1.2.840.10008.5.1.4.1.1.2"))
     }
+
+    // MARK: - Multi-frame breast images (#344)
+
+    /// A Breast Tomosynthesis Image of two frames: the view of each in a Functional Group of its own, a third
+    /// frame without one taking the shared view, and Frame Laterality per frame.
+    private func tomosynthesis(sharedView: Bool = true) -> DataSet {
+        mammogram(sopClass: "1.2.840.10008.5.1.4.1.1.13.1.3") { image in
+            image.set("ImageLaterality", "R")
+            image.code("ViewCodeSequence", DICOMMammographyView.View.mediolateral.code)
+            if sharedView {
+                image.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+                    image.sequence("FrameAnatomySequence", in: shared, items: [{ anatomy in
+                        image.set("FrameLaterality", "L", in: anatomy)
+                        image.code("ViewCodeSequence", DICOMMammographyView.View.craniocaudal.code, in: anatomy)
+                    }])
+                }])
+            }
+            image.sequence("PerFrameFunctionalGroupsSequence", items: [
+                { frame in
+                    image.sequence("FrameAnatomySequence", in: frame, items: [{ anatomy in
+                        image.set("FrameLaterality", "R", in: anatomy)
+                        image.code("ViewCodeSequence", DICOMMammographyView.View.mediolateralOblique.code, in: anatomy)
+                    }])
+                },
+                { frame in
+                    image.sequence("FrameAnatomySequence", in: frame, items: [{ anatomy in
+                        image.set("FrameLaterality", "L", in: anatomy)
+                        image.code("ViewCodeSequence", DICOMMammographyView.View.craniocaudal.code, in: anatomy)
+                    }])
+                },
+                { frame in image.sequence("FrameContentSequence", in: frame, items: [{ content in image.set("StackID", "1", in: content) }]) },
+            ])
+        }
+    }
+
+    func testTheViewOfAFrameFromItsFunctionalGroups() throws {
+        let dataSet = tomosynthesis()
+        let first = try XCTUnwrap(DICOMMammographyView.of(dataSet, frame: 0))
+        XCTAssertEqual(first.label, "RMLO")
+        XCTAssertEqual(first.viewCodeSource, .perFrame)
+        XCTAssertEqual(first.deviations, [])
+        XCTAssertEqual(DICOMMammographyView.of(dataSet, frame: 1)?.label, "LCC")
+        // A frame without its own view: the shared Functional Groups.
+        let third = try XCTUnwrap(DICOMMammographyView.of(dataSet, frame: 2))
+        XCTAssertEqual(third.label, "LCC")
+        XCTAssertEqual(third.viewCodeSource, .shared)
+        // Without Functional Groups holding a view: the top level.
+        let root = try XCTUnwrap(DICOMMammographyView.of(tomosynthesis(sharedView: false), frame: 2))
+        XCTAssertEqual(root.view, .mediolateral)
+        XCTAssertEqual(root.viewCodeSource, .dataSet)
+        XCTAssertEqual(DICOMFunctionalGroups(dataSet: dataSet).macro(holding: "ViewCodeSequence", frame: 1)?.sequence, "FrameAnatomySequence")
+        XCTAssertNil(DICOMFunctionalGroups(dataSet: dataSet).macro(holding: "PositionerPrimaryAngle", frame: 0))
+    }
+
+    func testTheAngleOfEachProjection() throws {
+        // Breast Projection X-Ray: the angle of each frame in its Functional Groups.
+        let projections = mammogram(sopClass: "1.2.840.10008.5.1.4.1.1.13.1.4") { image in
+            image.set("PositionerPrimaryAngle", "0")
+            image.sequence("PerFrameFunctionalGroupsSequence", items: [-7.5, 0, 7.5].map { angle in { frame in
+                image.sequence("PositionerPositionSequence", in: frame, items: [{ positioner in
+                    image.set("PositionerPrimaryAngle", "\(angle)", in: positioner)
+                    image.set("PositionerSecondaryAngle", "2", in: positioner)
+                }])
+            } })
+        }
+        let angles = DICOMPositionerAngles.all(in: projections, frames: 3)
+        XCTAssertEqual(angles.map { $0?.primary }, [-7.5, 0, 7.5])
+        XCTAssertEqual(angles[0]?.secondary, 2)
+        XCTAssertEqual(angles[2]?.source, .functionalGroup("PositionerPositionSequence", .perFrame))
+        // A frame past the Functional Groups: the top level.
+        XCTAssertEqual(DICOMPositionerAngles.of(projections, frame: 5), DICOMPositionerAngles(primary: 0, secondary: nil, source: .dataSet))
+
+        // A cine at the top level: the increments added up to the frame.
+        let cine = DICOMDataSetBuilder()
+        cine.set("PositionerPrimaryAngle", "-10")
+        cine.set("PositionerPrimaryAngleIncrement", ["0", "5", "5"])
+        let read = DICOMPositionerAngles.all(in: cine.finish(), frames: 3)
+        XCTAssertEqual(read.map { $0?.primary }, [-10, -5, 0])
+        XCTAssertEqual(read[1]?.source, .increments)
+        XCTAssertNil(DICOMPositionerAngles.of(DICOMDataSetBuilder().finish()))
+    }
 }
