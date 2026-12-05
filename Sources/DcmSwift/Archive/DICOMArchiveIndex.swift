@@ -100,6 +100,14 @@ public protocol DICOMArchiveIndex: Sendable {
     @discardableResult
     func delete(_ id: String, from collection: DICOMArchiveCollection) async throws -> Bool
 
+    /// Removes several documents; returns how many existed. The default
+    /// removes them one by one; a database adapter removes them together.
+    /// - Parameters:
+    ///   - ids: The identifiers of the documents, missing ones ignored.
+    ///   - collection: The collection they are removed from.
+    @discardableResult
+    func delete(_ ids: [String], from collection: DICOMArchiveCollection) async throws -> Int
+
     /// Every document that may match `query`: at least all those that do,
     /// in a stable order. Conditions that cannot be translated may be
     /// ignored; the caller filters the documents.
@@ -114,6 +122,13 @@ public protocol DICOMArchiveIndex: Sendable {
 }
 
 extension DICOMArchiveIndex {
+    @discardableResult
+    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) async throws -> Int {
+        var removed = 0
+        for id in ids where try await delete(id, from: collection) { removed += 1 }
+        return removed
+    }
+
     public func documents(in collection: DICOMArchiveCollection, metadata key: String,
                           oneOf values: Set<String>) async throws -> [DICOMArchiveDocument] {
         try await documents(in: collection, matching: DICOMQuery(conditions: []))

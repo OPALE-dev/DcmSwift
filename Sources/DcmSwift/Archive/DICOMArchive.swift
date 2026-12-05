@@ -166,6 +166,21 @@ public actor DICOMArchive {
         return removed
     }
 
+    /// Removes several instances from the index in one call, and, unless
+    /// `keepingFiles`, their bytes from the store; returns how many were
+    /// indexed. An application that keeps its own files removes thousands
+    /// of entries without reading each record.
+    /// - Parameters:
+    ///   - sopInstanceUIDs: The SOP Instance UIDs, those not indexed ignored.
+    ///   - keepingFiles: Whether the bytes stay in the store.
+    @discardableResult
+    public func remove(_ sopInstanceUIDs: [String], keepingFiles: Bool = false) async throws -> Int {
+        guard !keepingFiles else { return try await index.delete(sopInstanceUIDs, from: .instances) }
+        var removed = 0
+        for uid in sopInstanceUIDs where try await remove(uid) { removed += 1 }
+        return removed
+    }
+
     /// The record of an instance.
     public func record(_ sopInstanceUID: String) async throws -> Record? {
         try await index.document(sopInstanceUID, in: .instances).map(Self.record)

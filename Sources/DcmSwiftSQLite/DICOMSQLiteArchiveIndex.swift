@@ -305,6 +305,32 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         return sqlite3_changes(db) == 1
     }
 
+    /// Removes the documents in one transaction, by one statement per thousand identifiers: their
+    /// UIDs and values go with them.
+    @discardableResult
+    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        // The identifiers as one JSON array: no limit of bound variables, one statement prepared.
+        let statement = try prepare("DELETE FROM archive_documents WHERE collection=? AND id IN (SELECT value FROM json_each(?))")
+        defer { sqlite3_finalize(statement) }
+        return try transaction {
+            var removed = 0
+            var start = ids.startIndex
+            while start < ids.endIndex {
+                let end = ids.index(start, offsetBy: 1_000, limitedBy: ids.endIndex) ?? ids.endIndex
+                let data = try JSONSerialization.data(withJSONObject: Array(ids[start..<end]))
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+                try bind(collection.rawValue, to: statement, at: 1)
+                try bind(String(decoding: data, as: UTF8.self), to: statement, at: 2)
+                _ = try step(statement)
+                removed += Int(sqlite3_changes(db))
+                start = end
+            }
+            return removed
+        }
+    }
+
     public func documents(in collection: DICOMArchiveCollection,
                           matching query: DICOMQuery) throws -> [DICOMArchiveDocument] {
         try indexValuesIfNeeded()

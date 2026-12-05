@@ -72,6 +72,16 @@ public enum DICOMArchiveConformance {
         try expect(try await index.delete(id, from: collection), "delete reports an existing document")
         try expect(try await index.document(id, in: collection) == nil, "a deleted document is gone")
         try expect(!(try await index.delete(id, from: collection)), "delete reports a missing document")
+
+        // Several at once, missing ones and other collections left alone.
+        for n in 1...3 { try await index.save(DICOMArchiveDocument(id: "many.\(n)", attributes: [:]), in: collection) }
+        try await index.save(DICOMArchiveDocument(id: "many.1", attributes: [:]), in: .worklist)
+        let removed = try await index.delete(["many.1", "many.2", "missing"], from: collection)
+        try expect(removed == 2, "a deletion of several reports those that existed, not \(removed)")
+        try expect(try await index.document("many.2", in: collection) == nil, "documents deleted together are gone")
+        try expect(try await index.document("many.3", in: collection) != nil, "a document not listed stays")
+        try expect(try await index.document("many.1", in: .worklist) != nil, "a deletion of several leaves other collections alone")
+        try expect(try await index.delete([], from: collection) == 0, "an empty deletion removes nothing")
     }
 
     /// Optimistic concurrency of `replace`.
