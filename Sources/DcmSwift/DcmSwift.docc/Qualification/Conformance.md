@@ -419,6 +419,19 @@ Samples and values equal pydicom's multiplex_array on its 12-lead ECG and on
 files of every interpretation, Big Endian included, where pydicom 3.0 reads
 the samples as Little Endian and its values are corrected first.
 
+## MR Spectroscopy (PS3.3 A.36.3, C.8.14)
+
+| Content | Support |
+| --- | --- |
+| Reading | <ul><li><code>DICOMSpectroscopy</code>: Spectroscopy Data (5600,0020) as Float32 in the byte order of the element; Rows, Columns and Number of Frames as voxels, Data Point Rows and Columns, Data Representation (COMPLEX, REAL, IMAGINARY, MAGNITUDE), Signal Domain Columns and Rows, Spectroscopy Acquisition Data Columns, Transmitter Frequency, Spectral Width, Chemical Shift Reference and Resonant Nucleus of the sampling axis, Volume Localization Technique and Sequence (slabs), Referenced Image Sequence at the top level and in the functional groups, Frame of Reference UID</li><li>Points ordered as C.8.14.4.1: voxels left to right then top to bottom, frame after frame, each a whole spectrum; real then imaginary for COMPLEX</li><li>Frequency axis: frequency-domain points from high to low frequencies, point k of N at (⌊N/2⌋ − k) × Spectral Width / N Hz from the transmitter frequency, the middle of the spectrum; ppm = Chemical Shift Reference + Hz / Transmitter Frequency in MHz (the reference is the shift at the transmitter frequency, C.8.14.1), decreasing from the first point</li><li>Time domain: point k at k / Spectral Width s; transformed by X(f) = Σ x(t) e^(−2πift), positive frequencies turning from real to imaginary (C.8.14.4.1), into the order of a spectrum; radix 2 for a power of two, else a direct transform</li><li>Zero-order phase of a signal</li><li>Voxels as boxes in the patient (functional groups Plane Position, Plane Orientation, Pixel Measures with Slice Thickness), their section by the plane of another image (<code>DICOMImageGeometry.section(ofBox:)</code>), and the line where a plane, such as a face of a slab, crosses an image (<code>line(ofPlaneThrough:normal:)</code>)</li><li>Data shorter than its voxels: the voxels it holds whole are kept</li></ul> |
+| Not done | First Order Phase Correction Angle and the other corrections are read as attributes, not applied; the evolution axis of two-dimensional spectra (values 2 of the multi-valued attributes) is not transformed; making spectroscopy instances |
+
+The axis and the transform are checked on synthetic spectra: a Lorentzian line
+at 2.01 ppm written in the frequency domain, and the free induction decay of
+the same line in the time domain, with 1024 and 600 points, peak where 2.01
+ppm lies to within one point. No vendor file nor independent tool has been
+compared yet.
+
 ## Radiotherapy (PS3.3 A.18 to A.20)
 
 | Object | Read |

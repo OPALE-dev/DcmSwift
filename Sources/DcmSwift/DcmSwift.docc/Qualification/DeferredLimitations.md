@@ -505,6 +505,18 @@ Time as C.7.6.5 says; without Content Time, from the reference. An R wave is
 recognized by the meaning or code of its annotation (R wave, R peak,
 MDC_ECG_WAVC_RWAVE), not by a context group.
 
+### MR Spectroscopy
+
+`DICOMSpectroscopy` places the transmitter frequency at point ⌊N/2⌋ of a
+spectrum, the customary reading, which C.8.14 does not state; the chemical
+shift there is Chemical Shift Reference. First Order Phase Correction Angle,
+water referenced phase and the apodization or zero filling written are read as
+attributes, not applied or undone. Two-dimensional spectra are read row by row
+of their points; their evolution axis is neither transformed nor placed on a
+frequency axis. The direct transform used for a number of points that is not a
+power of two costs N² operations. No vendor file nor independent reader has
+been compared.
+
 ### Video streams
 
 `DICOMVideoStream` reads the stream, it does not decode it. The display order
