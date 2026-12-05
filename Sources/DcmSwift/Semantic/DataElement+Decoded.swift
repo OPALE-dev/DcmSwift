@@ -20,7 +20,7 @@ extension DataElement {
     }
 
     /// The Values as numbers: decimal and integer strings, binary integers
-    /// and floats, also for UN Values.
+    /// and floats (OF and OD too), also for UN Values.
     var decodedNumbers: [Double] {
         if let texts = decodedTexts {
             return texts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -45,8 +45,8 @@ extension DataElement {
         case .SL: return words(4).map { Double(Int32(truncatingIfNeeded: $0)) }
         case .UV: return words(8).map { Double($0) }
         case .SV: return words(8).map { Double(Int64(bitPattern: $0)) }
-        case .FL: return words(4).map { Double(Float(bitPattern: UInt32($0))) }
-        case .FD: return words(8).map { Double(bitPattern: $0) }
+        case .FL, .OF: return words(4).map { Double(Float(bitPattern: UInt32($0))) }
+        case .FD, .OD: return words(8).map { Double(bitPattern: $0) }
         default: return []
         }
     }
