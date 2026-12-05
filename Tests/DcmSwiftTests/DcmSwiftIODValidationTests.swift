@@ -155,6 +155,151 @@ final class DcmSwiftIODValidationTests: XCTestCase {
         XCTAssertTrue(DICOMIODValidator().validate(color).findings.contains { $0.path == ["00280006"] })
     }
 
+    // MARK: Conditions in prose, Defined Terms, Context Groups, attributes outside the IOD (#390)
+
+    /// A Code Sequence of one Item, as written in a data set.
+    static func codeSequence(_ name: String, _ value: String, _ scheme: String, _ meaning: String,
+                             in dataSet: DataSet) throws -> DataSequence {
+        let sequence = DataSequence(withTag: try XCTUnwrap(DicomSpec.shared.dataTag(forName: name)))
+        sequence.vr = .SQ
+        sequence.length = -1
+        let item = DataItem(withTag: DataTag(withGroup: "fffe", element: "e000"), parent: sequence)
+        item.length = -1
+        sequence.items.append(item)
+        for (keyword, text) in [("CodeValue", value), ("CodingSchemeDesignator", scheme), ("CodeMeaning", meaning)] {
+            let element = try XCTUnwrap(DataElement(withTagName: keyword, dataset: dataSet, parent: item))
+            element.vr = keyword == "CodeMeaning" ? .LO : .SH
+            XCTAssertTrue(element.setValue(text))
+            item.elements.append(element)
+        }
+        dataSet.add(element: sequence)
+        return sequence
+    }
+
+    func testSupplementaryRulesApplyAndCoverageGrows() throws {
+        let spec = DICOMIODSpecification.shared
+        XCTAssertEqual(spec.unappliedRules, [])
+        // 1229 of 2406 conditions had a test before #390.
+        let coverage = spec.conditionCoverage
+        XCTAssertEqual(coverage.conditions, 2406)
+        XCTAssertGreaterThanOrEqual(coverage.evaluated, 1400)
+        // A rule: the Palette Color descriptors follow Photometric
+        // Interpretation or Pixel Presentation.
+        let descriptor = try XCTUnwrap(spec.table("C.7-11c")?.entries.first { $0.tag == "00281101" }?.when)
+        XCTAssertFalse(descriptor.requiresAll)
+        XCTAssertEqual(descriptor.terms.map(\.tag), ["00280004", "00089205"])
+    }
+
+    func testConditionsOnModulesValueIndexesAndNestedGroupsAreRead() throws {
+        let spec = DICOMIODSpecification.shared
+        func entry(_ table: String, _ tag: String) throws -> DICOMIODSpecification.Entry {
+            try XCTUnwrap(spec.table(table)?.entries.first { $0.tag == tag }, "\(table) \(tag)")
+        }
+        // "Value 3 of Image Type (0008,0008)": the third Value.
+        let portal = try XCTUnwrap(spec.table("C.8-38")?.entries.compactMap(\.when).first {
+            $0.terms.contains { $0.tag == "00080008" && $0.values.contains("PORTAL") }
+        })
+        XCTAssertEqual(portal.terms.first?.index, 2)
+        // "Exposure in mAs (0018,9332) is not present": a name with lowercase letters.
+        XCTAssertEqual(try entry("C.8.19.3-1", "00189328").when?.terms.first?.test, .absent)
+        // "… is TILED, and … (0072,0306) or … (0072,0308) is greater than 1": a group within the condition.
+        let tiled = try XCTUnwrap(spec.table("C.23.3-1")?.entries.compactMap(\.when).first {
+            $0.terms.contains { $0.values == ["TILED"] } && !$0.subconditions.isEmpty
+        })
+        XCTAssertTrue(tiled.requiresAll)
+        XCTAssertEqual(tiled.subconditions.first?.terms.map(\.tag), ["00720306", "00720308"])
+        // "Required if the Enhanced Contrast/Bolus Module is present": a module.
+        let modules = spec.sopClassUIDs.compactMap { spec.iod(forSOPClass: $0) }.flatMap { $0.modules + $0.functionalGroups }
+        XCTAssertTrue(modules.contains { $0.when?.terms.contains { $0.module == "C.7-12b" } == true })
+        // A name of PS3.6 without its tag: "Number of Frames is greater than 1".
+        XCTAssertTrue(modules.contains { $0.when?.terms.contains { $0.tag == "00280008" && $0.test == .greater } == true })
+    }
+
+    func testConditionsFromRulesAndModulesAreEvaluated() throws {
+        // PALETTE COLOR without its descriptors: required by the rule.
+        let palette = Self.secondaryCaptureImage()
+        _ = palette.set(value: "PALETTE COLOR", forTagName: "PhotometricInterpretation")
+        let report = DICOMIODValidator().validate(palette)
+        let missing = Set(report.findings.filter { $0.kind == .missing }.map(\.path))
+        XCTAssertTrue(missing.isSuperset(of: [["00281101"], ["00281102"], ["00281103"]]), "\(missing)")
+
+        // Frame Increment Pointer to Frame Time: the Cine Module and Frame
+        // Time are required (AT values).
+        let multiFrame = Self.secondaryCaptureImage()
+        _ = multiFrame.set(value: "1.2.840.10008.5.1.4.1.1.7.2", forTagName: "SOPClassUID")
+        XCTAssertNotNil(multiFrame.set(value: [DataTag(withGroup: "0018", element: "1063")],
+                                       forTagName: "FrameIncrementPointer"))
+        _ = multiFrame.set(value: "1", forTagName: "NumberOfFrames")
+        let cine = DICOMIODValidator().validate(multiFrame).findings
+        XCTAssertTrue(cine.contains { $0.path == ["00181063"] && $0.kind == .missing }, cine.map(\.description).joined(separator: "\n"))
+        _ = multiFrame.set(value: "40", forTagName: "FrameTime")
+        XCTAssertFalse(DICOMIODValidator().validate(multiFrame).findings.contains { $0.path == ["00181063"] })
+    }
+
+    func testDefinedTermsAreWarnings() throws {
+        let spec = DICOMIODSpecification.shared
+        XCTAssertEqual(spec.table("C.8-24")?.entries.first { $0.tag == "00080064" }?.definedTerms?.contains("WSD"), true)
+        let dataSet = Self.secondaryCaptureImage()
+        _ = dataSet.set(value: "SCANNER", forTagName: "ConversionType")
+        let report = DICOMIODValidator().validate(dataSet)
+        let finding = try XCTUnwrap(report.findings.first { $0.path == ["00080064"] })
+        XCTAssertEqual(finding.kind, .undefinedTerm)
+        XCTAssertEqual(finding.severity, .warning)
+        XCTAssertEqual(finding.diagnostic.template, .notDefinedTerm)
+        XCTAssertTrue(report.isValid, "a warning does not make the instance invalid")
+    }
+
+    func testCodesAreCheckedAgainstTheirContextGroup() throws {
+        // View Code Sequence (0054,0220) of the SC Image Module: Baseline CID 26.
+        let dataSet = Self.secondaryCaptureImage()
+        _ = try Self.codeSequence("ViewCodeSequence", "99", "99LOCAL", "Local view", in: dataSet)
+        let baseline = try XCTUnwrap(DICOMIODValidator().validate(dataSet).findings.first { $0.path == ["00540220"] })
+        XCTAssertEqual(baseline.kind, .codeOutsideContextGroup)
+        XCTAssertEqual(baseline.severity, .warning)
+        XCTAssertEqual(baseline.contextGroup, 26)
+        XCTAssertEqual(baseline.reference, "PS3.3 Table 10-25, PS3.16 CID 26")
+
+        let member = Self.secondaryCaptureImage()
+        _ = try Self.codeSequence("ViewCodeSequence", "81654009", "SCT", "Coronal", in: member)
+        XCTAssertFalse(DICOMIODValidator().validate(member).findings.contains { $0.kind == .codeOutsideContextGroup })
+
+        // Patient Species Code Sequence (0010,2202): Defined CID 7454, an
+        // error when the group is not extensible, a warning otherwise.
+        func terminology(extensible: Bool) throws -> DICOMTerminology {
+            let json: [String: Any] = ["edition": "test", "contextGroups": [[
+                "cid": 7454, "name": "Animal Taxonomic Rank Value", "extensible": extensible,
+                "codes": [["SCT", "388626009", "Felis"]],
+            ]]]
+            return try DICOMTerminology(data: JSONSerialization.data(withJSONObject: json))
+        }
+        let animal = Self.secondaryCaptureImage()
+        _ = try Self.codeSequence("PatientSpeciesCodeSequence", "1", "99LOCAL", "Unicorn", in: animal)
+        let closed = DICOMIODValidator(terminology: try terminology(extensible: false)).validate(animal)
+        let error = try XCTUnwrap(closed.findings.first { $0.kind == .codeOutsideContextGroup })
+        XCTAssertEqual(error.severity, .error)
+        XCTAssertEqual(error.diagnostic.template, .codeNotInDefinedGroup)
+        XCTAssertFalse(closed.isValid)
+        let open = DICOMIODValidator(terminology: try terminology(extensible: true)).validate(animal)
+        XCTAssertEqual(open.findings.first { $0.kind == .codeOutsideContextGroup }?.severity, .warning)
+    }
+
+    func testAttributesOutsideTheIODAreInformation() throws {
+        let dataSet = Self.secondaryCaptureImage()
+        _ = dataSet.set(value: "2000", forTagName: "RepetitionTime")
+        let creator = try XCTUnwrap(DataElement(withTag: DataTag(withGroup: "0009", element: "0010"), dataset: dataSet))
+        creator.vr = .LO
+        XCTAssertTrue(creator.setValue("ACME"))
+        dataSet.add(element: creator)
+        let report = DICOMIODValidator().validate(dataSet)
+        let outside = report.findings.filter { $0.kind == .notInIOD }
+        XCTAssertEqual(outside.map(\.path), [["00180080"]], "private attributes are left out")
+        XCTAssertEqual(outside.first?.severity, .information)
+        XCTAssertEqual(outside.first?.reference, "PS3.3 Section A.8.1.3")
+        XCTAssertTrue(report.isValid)
+        // Conditions in prose of absent attributes are counted, not guessed.
+        XCTAssertGreaterThan(report.unevaluatedConditions, 0)
+    }
+
     func testReceivePolicy() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dcmswift-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

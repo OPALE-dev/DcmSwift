@@ -1,0 +1,65 @@
+{
+  "edition": "2026d",
+  "about": "Conditions of PS3.3 2026d written in prose that Scripts/generate-dicom-iods.py does not read, rewritten by hand as tests on attributes and modules, in the format of the generated resource. Each rule names the attribute (table and tags) or the module (table) whose condition it gives, and the exact condition sentence of the generated resource: a rule applies only where that sentence is found without a test, so a new edition cannot apply it to another condition. Only conditions whose meaning the data set states are written here; the others stay not evaluated.",
+  "attributes": [
+    {
+      "table": "C.7-11c",
+      "tags": ["00281101", "00281102", "00281103", "00281201", "00281202", "00281203"],
+      "condition": "Required if Photometric Interpretation (0028,0004) has a Value of PALETTE COLOR or Pixel Presentation (0008,9205) at the image level equals COLOR or MIXED.",
+      "when": {"any": [
+        {"tag": "00280004", "test": "equals", "values": ["PALETTE COLOR"]},
+        {"tag": "00089205", "test": "equals", "values": ["COLOR", "MIXED"]}
+      ]},
+      "note": "Both attributes are at the top level of the data set, where the validator also looks."
+    },
+    {
+      "table": "C.7-13",
+      "tags": ["00181063"],
+      "condition": "Required if Frame Increment Pointer (0028,0009) points to Frame Time.",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00181063"]}]}
+    },
+    {
+      "table": "C.7-13",
+      "tags": ["00181065"],
+      "condition": "Required if Frame Increment Pointer (0028,0009) points to Frame Time Vector.",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00181065"]}]}
+    },
+    {
+      "table": "C.8-25c",
+      "tags": ["00181065"],
+      "condition": "Required if Frame Increment Pointer (0028,0009) points to Frame Time Vector (0018,1065).",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00181065"]}]}
+    }
+  ],
+  "modules": [
+    {
+      "table": "C.7-13",
+      "condition": "Required if Frame Increment Pointer (0028,0009) is Frame Time (0018,1063) or Frame Time Vector (0018,1065)",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00181063", "00181065"]}]}
+    },
+    {
+      "table": "C.7-6",
+      "condition": "Required if Pixel Measures or Plane Position (Patient) or Plane Orientation (Patient) Functional Group Macros Present",
+      "when": {"any": [
+        {"module": "C.7.6.16-2", "test": "present"},
+        {"module": "C.7.6.16-4", "test": "present"},
+        {"module": "C.7.6.16-5", "test": "present"}
+      ]}
+    },
+    {
+      "table": "C.7.6.16-2",
+      "condition": "Required if Plane Position (Patient) or Plane Orientation (Patient) Macros Present",
+      "when": {"any": [{"module": "C.7.6.16-4", "test": "present"}, {"module": "C.7.6.16-5", "test": "present"}]}
+    },
+    {
+      "table": "C.7.6.16-4",
+      "condition": "Required if Pixel Measures or Plane Orientation (Patient) Macros Present",
+      "when": {"any": [{"module": "C.7.6.16-2", "test": "present"}, {"module": "C.7.6.16-5", "test": "present"}]}
+    },
+    {
+      "table": "C.7.6.16-5",
+      "condition": "Required if Pixel Measures or Plane Position (Patient) Macros Present",
+      "when": {"any": [{"module": "C.7.6.16-2", "test": "present"}, {"module": "C.7.6.16-4", "test": "present"}]}
+    }
+  ]
+}

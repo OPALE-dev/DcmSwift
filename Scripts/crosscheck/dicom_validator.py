@@ -50,6 +50,10 @@ def ours(executable, path):
     output = subprocess.run([executable, path], capture_output=True, text=True).stdout
     findings = set()
     for line in output.splitlines():
+        # dicom-validator reports neither Defined Terms, Context Groups, nor
+        # attributes outside the IOD: errors only.
+        if not line.strip().startswith("error:"):
+            continue
         match = re.search(TAG + r" (is missing|is empty|has the value)", line.split(">")[-1])
         if match:
             kind = {"is missing": "missing", "is empty": "empty", "has the value": "value"}[match.group(3)]

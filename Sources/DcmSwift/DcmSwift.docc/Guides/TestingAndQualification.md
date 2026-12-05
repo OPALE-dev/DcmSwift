@@ -122,7 +122,13 @@ python3 Scripts/crosscheck/nema_valuesets.py Sources/DcmSwift/Resources/dicom-te
 ## IOD validation
 
 `Scripts/generate-dicom-iods.py` rebuilds the IOD resource from the PS3.3
-and PS3.4 DocBook; `--check` verifies that the bundled resource is up to date.
+and PS3.4 DocBook, reading attribute names without their tag with the PS3.6
+resource beside it; `--check` verifies that the bundled resource is up to date.
+The conditions it leaves in prose may get a test in the supplementary rules,
+`Sources/DcmSwift/Resources/dicom-iod-condition-rules-2026d.json`, written by
+hand: each names its table, its tags or module, and the exact condition
+sentence, and `testSupplementaryRulesApplyAndCoverageGrows` fails when one
+no longer matches.
 `Scripts/crosscheck/dicom_validator.py` compares the findings of DcmValidate
 with those of dicom-validator 0.9.0 (`pip install dicom-validator`), which
 reads the same DocBook from its `-src` folder:
