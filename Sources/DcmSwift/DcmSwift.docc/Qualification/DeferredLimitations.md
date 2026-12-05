@@ -334,6 +334,17 @@ conformance without that evidence.
   to frame, the first frame's included. SNOMED RT codes of older files are known for
   the views of CID 4014, the modifiers of CID 4015 by their SNOMED CT code
   or their meaning only.
+- Ophthalmic images: the Ophthalmic Frame Location of a frame is read
+  from its Functional Group, its points against the size of the image
+  referenced are not checked. A thickness map is placed on its localizer by
+  the corners of its Registration to Localizer Sequence only, in PIXEL
+  units; without them it is not placed. The equations of the stereographic
+  projection of C.8.17.11.1.1 are read as a stereographic projection of the
+  sphere of the axial length centered on the image, the center pixel view
+  angles as the angle a pixel covers there; the eye is taken as a sphere.
+  A Two Dimensional to Three Dimensional Map is interpolated from its four
+  nearest points; no area is given from a map, and a surface contour gives
+  the distance along the line drawn, not the shortest on the surface.
 - Teeth of dental images (`DICOMTooth`, `DICOMDentalAnatomy`) are read, not
   validated: a code outside CID 4018, 4019 and 4025 is read by its scheme
   when its designator names ISO 3950, FDI or the Universal system, and else
