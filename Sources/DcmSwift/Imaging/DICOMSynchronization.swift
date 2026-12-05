@@ -267,15 +267,3 @@ extension DICOMWaveform {
         return Int(index)
     }
 }
-
-extension DICOMWaveformAnnotation {
-    /// Whether it marks R waves: its concept named or coded R wave, R peak, or MDC_ECG_WAVC_RWAVE.
-    public var isRWave: Bool {
-        let codes = [name, concept].compactMap { $0 }
-        if codes.contains(where: { $0.value.uppercased().hasPrefix("MDC_ECG_WAVC_RWAVE") }) {
-            return true
-        }
-        let words = (codes.map(\.meaning) + [text ?? ""]).map { $0.lowercased().replacingOccurrences(of: "-", with: " ") }
-        return words.contains { $0.contains("r wave") || $0.contains("r peak") }
-    }
-}

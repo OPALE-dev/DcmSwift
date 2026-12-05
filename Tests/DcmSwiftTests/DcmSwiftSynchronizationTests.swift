@@ -152,4 +152,159 @@ final class DcmSwiftSynchronizationTests: XCTestCase {
         let annotations = DICOMWaveformAnnotation.annotations(in: waveformSet)
         XCTAssertEqual(annotations.map(\.isRWave), [true, false])
     }
+
+    // MARK: - Alignment by the trigger (#364)
+
+    /// A lead at a frequency, R waves at times, with P and T waves, a wandering baseline and a little noise.
+    private static func synthetic(frequency: Double, seconds: Double, beats: [Double], inverted: Bool = false) -> [Double] {
+        func bump(_ t: Double, _ center: Double, _ width: Double, _ height: Double) -> Double {
+            height * exp(-((t - center) * (t - center)) / (2 * width * width))
+        }
+        var noise: UInt64 = 0x9E37_79B9
+        return (0..<Int(seconds * frequency)).map { index in
+            let t = Double(index) / frequency
+            var value = 0.2 * sin(2 * .pi * 0.3 * t)
+            for beat in beats {
+                value += bump(t, beat - 0.16, 0.025, 0.15) + bump(t, beat - 0.03, 0.008, -0.1) + bump(t, beat, 0.01, 1)
+                    + bump(t, beat + 0.03, 0.01, -0.25) + bump(t, beat + 0.3, 0.04, 0.3)
+            }
+            noise = noise &* 6364136223846793005 &+ 1442695040888963407
+            value += (Double(noise >> 40) / Double(1 << 24) - 0.5) * 0.02
+            return inverted ? -value : value
+        }
+    }
+
+    func testTheRWavesDetected() {
+        let beats = stride(from: 0.4, to: 4.9, by: 0.83).map { $0 }
+        for inverted in [false, true] {
+            let peaks = DICOMRWaveDetector.peaks(in: Self.synthetic(frequency: 500, seconds: 5, beats: beats, inverted: inverted),
+                                                 samplingFrequency: 500)
+            XCTAssertEqual(peaks.count, beats.count, "inverted: \(inverted)")
+            for (peak, beat) in zip(peaks, beats) { XCTAssertEqual(Double(peak) / 500, beat, accuracy: 0.004) }
+        }
+        XCTAssertEqual(DICOMRWaveDetector.peaks(in: [Double](repeating: 3, count: 500), samplingFrequency: 500), [])
+        XCTAssertEqual(DICOMRWaveDetector.peaks(in: [0, 1, 0], samplingFrequency: 500), [])
+    }
+
+    func testTheCodesOfAnRWave() throws {
+        let terminology = DICOMTerminology.shared
+        XCTAssertTrue(terminology.codes(in: 3335).contains { $0.sameConcept(as: DICOMWaveformAnnotation.rWaveCodes[0]) })
+        XCTAssertTrue(terminology.codes(in: 3339).contains { $0.sameConcept(as: DICOMWaveformAnnotation.rWaveCodes[2]) })
+        let ecg = DICOMDataSetBuilder()
+        ecg.sequence("WaveformAnnotationSequence", items: [
+            { ecg.code("ConceptNameCodeSequence", DICOMCode("10:576", scheme: "MDC", meaning: "Onde R"), in: $0) },
+            { ecg.code("ConceptNameCodeSequence", DICOMCode("109043", scheme: "DCM", meaning: "Onde R"), in: $0) },
+            { ecg.code("ConceptNameCodeSequence", DICOMCode("10:640", scheme: "MDC", meaning: "R' wave (second deflection in R Wave)"), in: $0) },
+            { ecg.code("ConceptNameCodeSequence", DICOMCode("109041", scheme: "DCM", meaning: "P wave"), in: $0) },
+        ])
+        XCTAssertEqual(DICOMWaveformAnnotation.annotations(in: ecg.finish()).map(\.isRWave), [true, true, false, false])
+    }
+
+    /// An ECG of 2 s at 500 Hz, its R waves at 0.3, 1.1 and 1.9 s, with or without a date and a Trigger Time Offset.
+    private static func ecg(dated: String?, triggerOffset: String? = nil, annotated: Bool = false) -> DataSet {
+        let ecg = DICOMDataSetBuilder()
+        if let dated { ecg.set("AcquisitionDateTime", [dated]) }
+        let values = synthetic(frequency: 500, seconds: 2, beats: [0.3, 1.1, 1.9]).map { Int16(($0 * 1000).rounded()) }
+        ecg.sequence("WaveformSequence", items: [{ group in
+            if let triggerOffset { ecg.set("TriggerTimeOffset", triggerOffset, in: group) }
+            ecg.set("NumberOfWaveformChannels", UInt16(2), vr: .US, in: group)
+            ecg.set("NumberOfWaveformSamples", UInt32(values.count), vr: .UL, in: group)
+            ecg.set("SamplingFrequency", "500", in: group)
+            ecg.set("WaveformBitsAllocated", UInt16(16), vr: .US, in: group)
+            ecg.set("WaveformSampleInterpretation", "SS", in: group)
+            ecg.sequence("ChannelDefinitionSequence", in: group, items: [
+                { ecg.set("ChannelLabel", "Pressure", in: $0) },
+                { ecg.code("ChannelSourceSequence", DICOMCode("2:2", scheme: "MDC", meaning: "Lead II"), in: $0) },
+            ])
+            var data = Data()
+            for value in values {
+                withUnsafeBytes(of: Int16(0).littleEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+            }
+            ecg.set("WaveformData", data, vr: .OW, in: group)
+        }])
+        if annotated {
+            ecg.sequence("WaveformAnnotationSequence", items: [{ item in
+                ecg.code("ConceptNameCodeSequence", DICOMCode("10:576", scheme: "MDC", meaning: "R wave"), in: item)
+                ecg.set("ReferencedWaveformChannels", Data([1, 0, 2, 0]), vr: .US, in: item)
+                ecg.set("TemporalRangeType", "MULTIPOINT", in: item)
+                ecg.set("ReferencedSamplePositions", Data([151, 0, 0, 0, 0x27, 2, 0, 0]), vr: .UL, in: item)
+            }])
+        }
+        return ecg.finish()
+    }
+
+    func testTheRWavesOfTheTriggerChannel() throws {
+        let annotated = Self.ecg(dated: nil, annotated: true)
+        let groups = try DICOMWaveform.groups(in: annotated)
+        let channel = try XCTUnwrap(DICOMWaveform.triggerChannel(in: groups, synchronization: nil))
+        XCTAssertEqual(channel.group, 0)
+        XCTAssertEqual(channel.channel, 1)
+        let marked = groups[0].rWaves(channel: 1, group: 0, annotations: DICOMWaveformAnnotation.annotations(in: annotated))
+        XCTAssertFalse(marked.isDetected)
+        XCTAssertEqual(marked.times, [0.3, 1.1])
+        let detected = groups[0].rWaves(channel: 1, group: 0, annotations: [])
+        XCTAssertTrue(detected.isDetected)
+        XCTAssertEqual(detected.times.count, 3)
+        XCTAssertEqual(detected.times.first ?? 0, 0.3, accuracy: 0.004)
+        // Synchronization Channel names the first.
+        let named = DICOMDataSetBuilder()
+        named.set("SynchronizationChannel", Data([1, 0, 1, 0]), vr: .US)
+        let module = DICOMSynchronization(dataSet: named.finish())
+        XCTAssertEqual(DICOMWaveform.triggerChannel(in: groups, synchronization: module)?.channel, 0)
+    }
+
+    /// A cine of four frames 100 ms apart, dated or not, with a Trigger Time.
+    private static func cine(dated: String?, synchronized: String? = nil, triggerTime: String? = "50") -> DataSet {
+        let cine = DICOMDataSetBuilder()
+        if let dated { cine.set("AcquisitionDateTime", [dated]) }
+        if let synchronized { cine.set("AcquisitionTimeSynchronized", synchronized) }
+        if let triggerTime { cine.set("TriggerTime", triggerTime) }
+        cine.set("FrameTime", "100")
+        return cine.finish()
+    }
+
+    func testACineAndAnECGAlignedByTheirTrigger() throws {
+        // Not dated: the first frame 50 ms after the first R wave, at 0.3 s of the ECG.
+        let image = Self.cine(dated: nil)
+        let frames = try XCTUnwrap(DICOMFrameTimeline(dataSet: image, frameCount: 4))
+        XCTAssertEqual(frames.triggerInstant ?? 1, -0.05, accuracy: 1e-9)
+        let ecg = Self.ecg(dated: nil)
+        let aligned = try XCTUnwrap(DICOMWaveformAlignment(image: image, frames: frames, waveform: ecg))
+        XCTAssertEqual(aligned.method, .trigger)
+        XCTAssertEqual(frames.starts[0] - aligned.shift, 0.35, accuracy: 0.004)
+        // Trigger Time Offset places the trigger itself: 1 s after the first sample.
+        let offset = try XCTUnwrap(DICOMWaveformAlignment(image: image, frames: frames, waveform: Self.ecg(dated: nil, triggerOffset: "-1000")))
+        XCTAssertEqual(frames.starts[0] - offset.shift, 1.05, accuracy: 1e-9)
+
+        // Dated and in agreement: by date.
+        let dated = Self.cine(dated: "20261204101500")
+        let datedFrames = try XCTUnwrap(DICOMFrameTimeline(dataSet: dated, frameCount: 4))
+        let byDate = try XCTUnwrap(DICOMWaveformAlignment(image: dated, frames: datedFrames, waveform: Self.ecg(dated: "20261204101459.500")))
+        XCTAssertEqual(byDate.method, .dateTime)
+        XCTAssertEqual(byDate.shift, -0.5, accuracy: 1e-9)
+        // The ECG a minute away, or the clocks not synchronized: by the trigger.
+        let away = try XCTUnwrap(DICOMWaveformAlignment(image: dated, frames: datedFrames, waveform: Self.ecg(dated: "20261204101400")))
+        XCTAssertEqual(away.method, .trigger)
+        let unsynchronized = Self.cine(dated: "20261204101500", synchronized: "N")
+        let loose = try XCTUnwrap(DICOMWaveformAlignment(image: unsynchronized, frames: datedFrames,
+                                                         waveform: Self.ecg(dated: "20261204101459.500")))
+        XCTAssertEqual(loose.method, .trigger)
+        // Neither dated nor triggered: not placed; the waveform of the image itself is.
+        let plain = Self.cine(dated: nil, triggerTime: nil)
+        let plainFrames = try XCTUnwrap(DICOMFrameTimeline(dataSet: plain, frameCount: 4))
+        XCTAssertNil(plainFrames.triggerInstant)
+        XCTAssertNil(DICOMWaveformAlignment(image: plain, frames: plainFrames, waveform: ecg))
+        XCTAssertEqual(DICOMWaveformAlignment(image: plain, frames: plainFrames, waveform: plain)?.method, .sameInstance)
+    }
+
+    func testTheNearestFrame() throws {
+        let timeline = try XCTUnwrap(DICOMFrameTimeline(dataSet: Self.cine(dated: nil), frameCount: 4))
+        XCTAssertEqual(timeline.nearestFrame(to: -1), 0)
+        XCTAssertEqual(timeline.nearestFrame(to: 0.04), 0)
+        XCTAssertEqual(timeline.nearestFrame(to: 0.06), 1)
+        XCTAssertEqual(timeline.nearestFrame(to: 0.05), 0)
+        XCTAssertEqual(timeline.nearestFrame(to: 0.29), 3)
+        XCTAssertEqual(timeline.nearestFrame(to: 9), 3)
+    }
 }
