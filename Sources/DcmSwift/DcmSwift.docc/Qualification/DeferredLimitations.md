@@ -528,3 +528,14 @@ ICC Profile of an optical path is not applied by the tile reader. TILED_FULL
 focal planes without a shared Z offset are numbered, not placed in
 micrometers. Tiling has been checked on synthetic files only, not yet
 against wsidicom or highdicom on vendor slides.
+
+### Microscopy Bulk Simple Annotations
+
+`DICOMBulkAnnotations` reads the annotations; they are not made. Z planes,
+Common ZCoordinate Value and the optical paths a group applies to are read but
+not used to choose what is shown. 3D coordinates are placed with the Total
+Pixel Matrix Origin taken as the top left corner of the matrix (2D coordinate
+0, 0), and with the orientation and spacing of the largest level only. 2D
+coordinates whose referenced image is not among the images of the slide are
+not placed. Reading has been checked on synthetic objects only, not yet
+against highdicom.

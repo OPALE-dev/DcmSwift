@@ -81,6 +81,11 @@ public struct DICOMSlideImage: Sendable, Equatable {
     /// (0040,074A) when it is given; their indices otherwise (see ``focalPlanesHaveOffsets``).
     public let focalPlanes: [Double]
     public let focalPlanesHaveOffsets: Bool
+    /// X and Y Offset in Slide Coordinate System (0040,072A, 0040,073A) of the Total Pixel Matrix Origin
+    /// Sequence, in millimeters; nil without them.
+    public let totalPixelMatrixOrigin: (x: Double, y: Double)?
+    /// Image Orientation (Slide) (0048,0102): the direction cosines of a row, then of a column; nil without six values.
+    public let imageOrientation: [Double]?
     public let opticalPaths: [OpticalPath]
     /// Every frame placed, in frame order.
     public let tiles: [Tile]
@@ -151,6 +156,15 @@ public struct DICOMSlideImage: Sendable, Equatable {
         } else {
             pixelSpacing = nil
         }
+
+        // Where the matrix lies on the slide (C.8.12.2.1.1).
+        let origin = scope.items("TotalPixelMatrixOriginSequence").first.map(DICOMAttributeScope.init(item:))
+        if let x = origin?.doubles("XOffsetInSlideCoordinateSystem")?.first, let y = origin?.doubles("YOffsetInSlideCoordinateSystem")?.first {
+            totalPixelMatrixOrigin = (x, y)
+        } else {
+            totalPixelMatrixOrigin = nil
+        }
+        imageOrientation = scope.doubles("ImageOrientationSlide").flatMap { $0.count == 6 ? $0 : nil }
 
         // Optical paths, in the order of the Optical Path Sequence.
         var paths = scope.items("OpticalPathSequence").map { item -> OpticalPath in
