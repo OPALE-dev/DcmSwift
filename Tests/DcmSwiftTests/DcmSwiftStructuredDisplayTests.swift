@@ -100,7 +100,8 @@ final class DcmSwiftStructuredDisplayTests: XCTestCase {
         XCTAssertTrue(read.issues.contains(.missing("PresentationCreationDate", in: "")))
         XCTAssertTrue(read.issues.contains(.duplicateImageBox(2)))
         XCTAssertTrue(read.issues.contains(.unknownImageBox(5)))
-        XCTAssertTrue(read.issues.contains(.emptyImageBox(2)))
+        // A box left empty is not a deviation: Empty Image Box CIELab Value colors it.
+        XCTAssertEqual(read.imageBoxes[2].images, [])
         XCTAssertTrue(read.issues.contains(.unlistedReference("1.2.826.0.1.3680043.10.331.2.1")))
 
         // Another object is not a structured display.

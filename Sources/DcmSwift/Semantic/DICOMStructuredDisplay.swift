@@ -173,8 +173,6 @@ public struct DICOMStructuredDisplay: Sendable, Equatable {
         case duplicateImageBox(Int)
         /// A synchronization names an image box that is not defined.
         case unknownImageBox(Int)
-        /// An image box references no image, presentation state nor instance.
-        case emptyImageBox(Int)
         /// An instance referenced is not listed in the Common Instance Reference Module.
         case unlistedReference(String)
 
@@ -186,7 +184,6 @@ public struct DICOMStructuredDisplay: Sendable, Equatable {
             case .invalid(let keyword, let value, let context): return "\(keyword) has the invalid value \"\(value)\"\(place(context))"
             case .duplicateImageBox(let number): return "image box \(number) is defined twice"
             case .unknownImageBox(let number): return "image box \(number) is synchronized but not defined"
-            case .emptyImageBox(let number): return "image box \(number) references nothing"
             case .unlistedReference(let uid): return "\(uid) is referenced but not listed in Referenced Series Sequence"
             }
         }
@@ -349,10 +346,6 @@ extension DICOMStructuredDisplay {
             unknown.append(number)
         }
         reader.issues += unknown.map(Issue.unknownImageBox)
-        for box in imageBoxes where box.images.isEmpty && box.presentationStates.isEmpty && box.instances.isEmpty
-            && box.stereometricInstances.isEmpty {
-            reader.issues.append(.emptyImageBox(box.number))
-        }
         var reported = Set<String>()
         for reference in imageBoxes.flatMap(\.references) where reference.seriesInstanceUID == nil {
             if reported.insert(reference.sopInstanceUID).inserted { reader.issues.append(.unlistedReference(reference.sopInstanceUID)) }
