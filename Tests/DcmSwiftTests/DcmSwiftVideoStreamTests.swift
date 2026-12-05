@@ -226,7 +226,8 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
         XCTAssertEqual(video.codec, .mpeg2)
         XCTAssertEqual(video.parameters, DICOMVideoStream.Parameters(width: 720, height: 576, profile: 0x48, level: nil,
                                                                      chromaFormat: 1, bitDepth: 8))
-        XCTAssertTrue(video.accessUnits.isEmpty)
+        XCTAssertEqual(video.accessUnits.count, 1)
+        XCTAssertEqual(video.accessUnits[0].nalUnits.map(video.nalUnitType), [0xB3, 0xB5, 0x00])
         // Two Fragments without the fragmentable Transfer Syntax, RGB, and a size other than Rows and Columns.
         XCTAssertEqual(video.deviations.count, 3, "\(video.deviations)")
     }

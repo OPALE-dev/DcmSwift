@@ -86,9 +86,10 @@ conformance without that evidence.
   use the vendored OpenJPEG 2.5.4 (decoding, JPEG 2000 encoding) and OpenJPH
   0.32.0 (HTJ2K encoding). JPEG XL uses libjxl 0.12.0, with Brotli and skcms. OpenJPH is
   built without its SIMD variants, which
-  need per-file compiler flags that SwiftPM does not allow. MPEG-2, AVC,
-  and HEVC pictures are not decoded: `DICOMVideoStream` gives their
-  elementary stream, access units and display order to a platform decoder.
+  need per-file compiler flags that SwiftPM does not allow. AVC and HEVC
+  pictures are not decoded: `DICOMVideoStream` gives their elementary
+  stream, access units and display order to a platform decoder. MPEG-2 is
+  decoded in Swift by `DICOMMPEG2Decoder` (see Video streams).
 - HTJ2K is disabled by default (`DICOMCapabilities.isHTJ2KEnabled`, whose
   initial value is `DICOMCapabilities.isHTJ2KEnabledByDefault`). HTJ2K is
   encoded by the OpenJPH 0.32.0 encoder and decoded by the HT block decoder
@@ -521,4 +522,16 @@ at H.264 recovery points whose recovery_frame_cnt is 0 and at HEVC CRA
 pictures; a gradual decoding refresh (recovery_frame_cnt above 0) and a
 non-IDR I picture without recovery point SEI are not entry points. The
 non-base views of MVC (Stereo High, .106) are reported by their view_id and
-left in the stream. MPEG-2 pictures are not split.
+left in the stream.
+
+`DICOMMPEG2Decoder` decodes the frame pictures of the Main Profile: field
+pictures (picture_structure 1 or 2), dual-prime prediction, MPEG-1 streams
+and chroma formats other than 4:2:0 are refused with their reason. Interlaced
+frames are given as decoded, their fields woven. A quantiser matrix loaded by
+a picture before the entry point decoding starts from is not known to the
+pictures after it. Every I picture after the first is taken as an entry
+point for the pictures shown from it; the B pictures of an open GOP shown
+before it are decoded from the entry point before. Chroma is repeated over
+its four luma samples, not interpolated. The decoder is qualified against a
+test encoder written for it, no independent MPEG-2 encoder being available
+offline.

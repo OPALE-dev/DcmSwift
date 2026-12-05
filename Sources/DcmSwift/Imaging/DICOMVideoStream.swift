@@ -6,8 +6,8 @@
 //  MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265. The Fragments concatenated are
 //  one elementary stream; DcmSwift gives its bytes, its access units in
 //  decoding order with their display order, its parameter sets and what
-//  its sequence parameters say. Decoding the pictures is left to a
-//  platform decoder.
+//  its sequence parameters say. Decoding H.264 and HEVC pictures is left
+//  to a platform decoder; MPEG-2 pictures are decoded by DICOMMPEG2Decoder.
 //
 
 import Foundation
@@ -108,7 +108,9 @@ public struct DICOMVideoStream: Sendable {
     public let stream: Data
     /// Frame Time (0018,1063) in milliseconds, else 1000 / Cine Rate (0018,0040).
     public let frameTime: Double?
-    /// The pictures of an H.264 or HEVC stream, in decoding order; empty for MPEG-2.
+    /// The pictures of the stream, in decoding order. Those of MPEG-2 hold
+    /// the start codes of a picture and of the headers before it, each range
+    /// from the byte of its code on.
     public let accessUnits: [AccessUnit]
     /// The first sequence parameters of the stream, when they can be read.
     public let parameters: Parameters?
@@ -175,6 +177,8 @@ public struct DICOMVideoStream: Sendable {
         switch syntax.codec {
         case .mpeg2:
             parameters = Self.mpeg2Parameters(bytes)
+            units = Self.mpeg2AccessUnits(bytes)
+            if units.isEmpty { deviations.append("no picture found in the stream") }
         case .h264, .hevc:
             let parsed = Self.accessUnits(bytes, codec: syntax.codec)
             units = parsed.units
@@ -207,9 +211,14 @@ public struct DICOMVideoStream: Sendable {
         Self.nalUnitType(stream[stream.startIndex + unit.lowerBound], codec: codec)
     }
 
-    /// Whether a NAL unit type is a parameter set: SPS and PPS, and VPS for HEVC.
+    /// Whether a NAL unit type is a parameter set: SPS and PPS, and VPS for
+    /// HEVC; the sequence header for MPEG-2.
     public func isParameterSet(_ type: Int) -> Bool {
-        codec == .hevc ? (32...34).contains(type) : type == 7 || type == 8
+        switch codec {
+        case .hevc: (32...34).contains(type)
+        case .h264: type == 7 || type == 8
+        case .mpeg2: type == 0xB3
+        }
     }
 
     /// The parameter sets in effect from an access unit on: the last of each
@@ -253,8 +262,13 @@ public struct DICOMVideoStream: Sendable {
 
     // MARK: - NAL units
 
+    /// The type of a NAL unit by its first byte; the start code value for MPEG-2.
     static func nalUnitType(_ header: UInt8, codec: Codec) -> Int {
-        codec == .hevc ? Int(header >> 1) & 0x3F : Int(header) & 0x1F
+        switch codec {
+        case .hevc: Int(header >> 1) & 0x3F
+        case .h264: Int(header) & 0x1F
+        case .mpeg2: Int(header)
+        }
     }
 
     /// The NAL units of an Annex B byte stream, start codes and trailing zero bytes excluded.
@@ -362,6 +376,50 @@ public struct DICOMVideoStream: Sendable {
             start = end
         }
         return (units, order.parameters, views.sorted())
+    }
+
+    /// The pictures of an MPEG-2 stream (ISO/IEC 13818-2 6.2): each picture
+    /// with the sequence and group of pictures headers before it. An I or P
+    /// picture is shown after the B pictures that follow it (6.1.1.11); the
+    /// first picture is the random access point, the other I pictures recovery points.
+    static func mpeg2AccessUnits(_ bytes: [UInt8]) -> [AccessUnit] {
+        var groups: [[Range<Int>]] = []
+        var types: [Int] = []
+        var current: [Range<Int>] = []
+        var hasPicture = false
+        for unit in nalUnits(in: bytes) {
+            let code = bytes[unit.lowerBound]
+            if hasPicture, code == 0xB3 || code == 0xB8 || code == 0x00 {
+                groups.append(current)
+                current = []
+                hasPicture = false
+            }
+            current.append(unit)
+            if code == 0x00 {
+                hasPicture = true
+                // temporal_reference (10 bits), picture_coding_type (3 bits).
+                types.append(unit.count > 2 ? Int(bytes[unit.lowerBound + 2] >> 3) & 0x07 : 0)
+            }
+        }
+        if hasPicture { groups.append(current) }
+        var display = [Int](repeating: 0, count: groups.count)
+        var next = 0
+        var anchor: Int?
+        for (index, type) in types.enumerated() {
+            if type == 3 {
+                display[index] = next
+                next += 1
+            } else {
+                if let anchor { display[anchor] = next; next += 1 }
+                anchor = index
+            }
+        }
+        if let anchor { display[anchor] = next }
+        return groups.enumerated().map { index, group in
+            var unit = AccessUnit(nalUnits: group, isRandomAccess: index == 0, pictureOrderCount: nil, displayIndex: display[index])
+            unit.isRecoveryPoint = index > 0 && types[index] == 1
+            return unit
+        }
     }
 
     /// The MPEG-2 sequence header (ISO/IEC 13818-2 6.2.2.1): size, and the
