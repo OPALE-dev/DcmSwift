@@ -7,20 +7,32 @@ DcmValidate image.dcm
 DcmValidate study/ --recursive --quiet
 ```
 
-For each file, DcmValidate finds the IOD of its SOP Class UID, then reports
-the attributes that are missing or empty and the values outside the
-Enumerated Values, each with its module and the PS3.3 table that defines it:
+For each file, DcmValidate finds the IOD of its SOP Class UID, then reports,
+each with its severity, its module, and the part of the Standard that states
+the rule:
+
+- errors: the attributes that are missing or empty, the values outside the
+  Enumerated Values, the codes outside a non-extensible Defined Context Group;
+- warnings: the values outside the Defined Terms, the codes outside a
+  Baseline or an extensible Defined Context Group;
+- information: the standard attributes no module of the IOD holds.
 
 ```text
-image.dcm: 2 finding(s) against CT Image IOD Module Table
-  Patient: (0010,0020) is missing (Type 2) [PS3.3 Table C.7-1]
-  Image Pixel: (0028,0103) has the value "2", not one of the Enumerated Values 0000H, 0001H [PS3.3 Table C.7-11c]
+image.dcm: 2 error, 1 warning, 1 information against CT Image IOD Module Table
+  error: Patient: (0010,0020) is missing (Type 2) [PS3.3 Table C.7-1]
+  error: Image Pixel: (0028,0103) has the value "2", not one of the Enumerated Values 0000H, 0001H [PS3.3 Table C.7-11c]
+  warning: NM/PET Patient Orientation: (0054,0414) has the code (F-10470, SRT, "headfirst"), not in the Baseline Context Group CID 21 "Patient Equipment Relationship" [PS3.3 Table C.8-5, PS3.16 CID 21]
+  information: CT Image IOD Module Table: (0018,1623) is in no module of the IOD; a Standard Extended SOP Class may add it [PS3.3 Section A.3.3]
 ```
 
 | Option | Effect |
 | --- | --- |
 | `--recursive` | Also validates the files of subdirectories |
 | `--quiet` | Prints only the files with findings |
+| `--summary` | Prints the number of findings of each kind and severity, and of the absent attributes whose condition, in prose, was not evaluated |
 
-The exit status is 1 when a file has findings or cannot be read. The rules
-checked, and those not checked yet, are in <doc:Conformance>.
+A file without errors is valid, its warnings and information listed after
+it, as `image.dcm: valid CT Image IOD Module Table, 1 warning, 0 information`.
+The exit status is 1 when a file has errors or cannot be read; warnings and
+information do not change it. The rules checked, and those not checked yet,
+are in <doc:Conformance>.

@@ -324,9 +324,13 @@ conformance without that evidence.
   from UTC are ignored. No independent tool (vendor workstation, or a
   reference implementation on public vendor quantitative SPECT) was
   reachable offline: the SUV is checked against cases worked by hand only.
-- IOD validation (PS3.3) evaluates only the conditions that test attributes
-  (about three in five), does not apply Defined Terms and Context Groups, and
-  does not report attributes the IOD does not allow.
+- IOD validation (PS3.3) evaluates the conditions that test attributes or
+  modules, and those of the supplementary rules: 1,430 of 2,406 (59%). The
+  976 others, in prose, are not evaluated, never guessed. Enumerated Values
+  and Defined Terms given for one Value or under a condition are not applied;
+  Context Groups only when PS3.3 states Baseline or Defined beside the code
+  macro; attributes outside the IOD are reported at the top level only. No
+  comparison with dciodvfy (dicom3tools) yet.
 - PS3.16: TID 1500/1501, 2000/2002, 2010 and the CT dose report (10011) have
   builders; the projection X-ray, radiopharmaceutical and patient dose reports,
   Mammography and Chest CAD, and the ultrasound reports are read but not made.

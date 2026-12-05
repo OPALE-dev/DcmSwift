@@ -203,6 +203,11 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     case empty = "is empty (Type %1$@)"
     case notEnumerated = "has the value \"%1$@\", not one of the Enumerated Values %2$@"
     case missingFunctionalGroup = "is in neither the Shared nor every Per-Frame Functional Groups Sequence Item"
+    case notDefinedTerm = "has the value \"%1$@\", not one of the Defined Terms %2$@"
+    case codeNotInBaselineGroup = "has the code %1$@, not in the Baseline Context Group CID %2$@ \"%3$@\""
+    case codeNotInDefinedGroup = "has the code %1$@, not in the Defined Context Group CID %2$@ \"%3$@\""
+    case codeNotListedInDefinedGroup = "has the code %1$@, not listed in the extensible Defined Context Group CID %2$@ \"%3$@\""
+    case notInIOD = "is in no module of the IOD; a Standard Extended SOP Class may add it"
 
     // MARK: Encapsulated documents (DICOMEncapsulatedDocumentCheck)
 

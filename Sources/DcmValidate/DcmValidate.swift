@@ -14,8 +14,12 @@ struct DcmValidate: ParsableCommand {
         abstract: "Validate DICOM files against the IODs of PS3.3 \(DICOMIODSpecification.shared.edition).",
         discussion: """
             Reports, for each file, the attributes its IOD requires that are missing or \
-            empty, and the values outside the Enumerated Values, with the PS3.3 table \
-            that defines them. Exits with 1 when a file has findings or cannot be read.
+            empty and the values outside the Enumerated Values (errors), the values \
+            outside the Defined Terms and the codes outside their Context Group \
+            (warnings, or errors for a non-extensible Defined group), and the standard \
+            attributes no module of the IOD holds (information), with the part of the \
+            Standard that states the rule. Exits with 1 when a file has errors or cannot \
+            be read.
             """)
 
     @Argument(help: "DICOM files, or directories of DICOM files")
@@ -27,25 +31,52 @@ struct DcmValidate: ParsableCommand {
     @Flag(name: .shortAndLong, help: "Print only the files with findings")
     var quiet: Bool = false
 
+    @Flag(name: .shortAndLong, help: "Print the number of findings of each kind and severity at the end")
+    var summary: Bool = false
+
     mutating func run() throws {
         let validator = DICOMIODValidator()
         var failed = false
-        for path in files() {
+        var counts: [String: Int] = [:], files = 0, unevaluated = 0
+        for path in self.files() {
             guard let file = DicomFile(forPath: path), let dataSet = file.dataset else {
                 print("\(path): cannot be read as DICOM")
                 failed = true
                 continue
             }
             let report = validator.validate(dataSet)
-            if report.isValid {
+            files += 1
+            unevaluated += report.unevaluatedConditions
+            for finding in report.findings { counts["\(Self.name(finding.severity)) \(finding.kind.rawValue)", default: 0] += 1 }
+            if !report.isValid { failed = true }
+            if report.findings.isEmpty {
                 if !quiet { print("\(path): valid \(report.iod ?? "")") }
                 continue
             }
-            failed = true
-            print("\(path): \(report.findings.count) finding(s) against \(report.iod ?? "an unknown IOD")")
-            for finding in report.findings { print("  \(finding)") }
+            if report.isValid {
+                let tally = [DICOMIODFinding.Severity.warning, .information]
+                    .map { "\(report.findings(of: $0).count) \(Self.name($0))" }.joined(separator: ", ")
+                print("\(path): valid \(report.iod ?? ""), \(tally)")
+            } else {
+                let tally = [DICOMIODFinding.Severity.error, .warning, .information]
+                    .map { "\(report.findings(of: $0).count) \(Self.name($0))" }.joined(separator: ", ")
+                print("\(path): \(tally) against \(report.iod ?? "an unknown IOD")")
+            }
+            for finding in report.findings { print("  \(Self.name(finding.severity)): \(finding)") }
+        }
+        if summary {
+            print("\(files) file(s); conditions in prose not evaluated for \(unevaluated) absent attribute(s)")
+            for (key, count) in counts.sorted(by: { $0.key < $1.key }) { print("  \(key): \(count)") }
         }
         if failed { throw ExitCode.failure }
+    }
+
+    private static func name(_ severity: DICOMIODFinding.Severity) -> String {
+        switch severity {
+        case .error: "error"
+        case .warning: "warning"
+        case .information: "information"
+        }
     }
 
     private func files() -> [String] {
