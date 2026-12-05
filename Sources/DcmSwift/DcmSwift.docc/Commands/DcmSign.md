@@ -18,4 +18,8 @@ DcmSign image.dcm --key key.pem --certificate certificate.pem --tag 0008,0018 --
 
 Without `--key`, every signature, in Sequence Items too, is verified, whatever
 its MAC algorithm, RIPEMD-160 and MD5 included. The exit status is 1 when one
-is not valid. The certificates are not checked against trusted authorities.
+is not valid, with the reason of an invalid one (MAC mismatch, signature
+mismatch, signed Data Elements missing). On macOS, each certificate is also
+evaluated against the system trust settings; an untrusted one, such as a
+self-signed certificate, is reported on its own line and leaves the signature
+valid.

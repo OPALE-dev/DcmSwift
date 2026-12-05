@@ -102,6 +102,109 @@ final class DcmSwiftDigitalSignatureTests: XCTestCase {
         XCTAssertEqual(DICOMSignatureVerification.verify(dataSet).map(\.status), [.valid, .invalid, .invalid])
     }
 
+    func testDetails() throws {
+        let dataSet = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        XCTAssertFalse(DICOMSignatureVerification.hasSignatures(dataSet))
+        let purpose = DICOMCode("1", scheme: "ASTM-sigpurpose", meaning: "Author's Signature")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        try signer().sign(dataSet, purpose: purpose, dateTime: date)
+        XCTAssertTrue(DICOMSignatureVerification.hasSignatures(dataSet))
+        let result = try XCTUnwrap(DICOMSignatureVerification.verify(dataSet).first)
+        XCTAssertEqual(result.status, .valid)
+        XCTAssertNil(result.problem)
+        XCTAssertEqual(result.macID, 1)
+        XCTAssertEqual(result.macTransferSyntax, TransferSyntax.explicitVRLittleEndian)
+        XCTAssertEqual(result.certificateType, "X509_1993_SIG")
+        XCTAssertEqual(result.purpose?.value, "1")
+        XCTAssertEqual(result.purpose?.scheme, "ASTM-sigpurpose")
+        XCTAssertEqual(try XCTUnwrap(result.date).timeIntervalSince1970, 1_800_000_000, accuracy: 0.001)
+        XCTAssertFalse(result.hasCertifiedTimestamp)
+        // Every attribute that may be signed is: Creator and Authorization RSA too.
+        XCTAssertEqual(result.profiles, [.baseRSA, .creatorRSA, .authorizationRSA])
+        let certificate = try XCTUnwrap(result.certificate)
+        XCTAssertEqual(certificate.subject, "CN=DcmSwift Tests")
+        XCTAssertEqual(certificate.issuer, "CN=DcmSwift Tests")
+        XCTAssertTrue(certificate.isSelfSigned)
+        XCTAssertEqual(certificate.keySize, 2048)
+        XCTAssertEqual(certificate.validity(at: Date()), .valid)
+        XCTAssertEqual(certificate.validity(at: date), .expired)
+        XCTAssertEqual(certificate.trust, .notEvaluated)
+        #if canImport(Security)
+        // A self-signed certificate is not trusted, which leaves the signature valid.
+        let evaluated = try XCTUnwrap(DICOMSignatureVerification.verify(dataSet, evaluatesTrust: true).first)
+        XCTAssertEqual(evaluated.status, .valid)
+        guard case .untrusted = evaluated.certificate?.trust else { return XCTFail("a self-signed certificate is trusted") }
+        #endif
+    }
+
+    func testProblems() throws {
+        let dataSet = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        try signer().sign(dataSet, tags: ["00080016", "00080018", "00100020"])
+        func problem() -> DICOMSignatureVerification.Problem? { DICOMSignatureVerification.verify(dataSet).first?.problem }
+
+        // A byte changed in a signed element: the MAC no longer matches.
+        let uid = try XCTUnwrap(dataSet.element(forTagName: "SOPInstanceUID"))
+        let original = try XCTUnwrap(uid.data)
+        var changed = original
+        changed[0] = changed[0] == 0x31 ? 0x32 : 0x31
+        uid.data = changed
+        let result = try XCTUnwrap(DICOMSignatureVerification.verify(dataSet).first)
+        XCTAssertEqual(result.status, .invalid)
+        XCTAssertEqual(result.problem, .macMismatch)
+        XCTAssertTrue(result.signedTags.contains("00080018"))
+        XCTAssertEqual(result.profiles, [.baseRSA])
+        uid.data = original
+        XCTAssertNil(problem())
+
+        // An element outside the signed list may change.
+        _ = dataSet.set(value: "Doe^John", forTagName: "PatientName")
+        XCTAssertNil(problem())
+
+        let signatures = try XCTUnwrap(dataSet.datasetElements.first { $0.tagCode().uppercased() == "FFFAFFFA" } as? DataSequence)
+        let item = try XCTUnwrap(signatures.items.first)
+        // Another key's certificate: the Signature does not open with it.
+        let certificate = try XCTUnwrap(item.elements.first { $0.tagCode() == "04000115" })
+        let saved = certificate.data
+        let otherKey = Certificate.PrivateKey(try _RSA.Signing.PrivateKey(keySize: .bits2048))
+        let name = try DistinguishedName { CommonName("Other") }
+        let other = try Certificate(
+            version: .v3, serialNumber: Certificate.SerialNumber(), publicKey: otherKey.publicKey,
+            notValidBefore: Date().addingTimeInterval(-60), notValidAfter: Date().addingTimeInterval(3600), issuer: name,
+            subject: name, signatureAlgorithm: .sha256WithRSAEncryption, extensions: Certificate.Extensions(),
+            issuerPrivateKey: otherKey)
+        var serializer = DER.Serializer()
+        try serializer.serialize(other)
+        certificate.data = Data(serializer.serializedBytes)
+        XCTAssertEqual(problem(), .signatureMismatch)
+        certificate.data = saved
+        XCTAssertNil(problem())
+
+        // An unknown MAC Algorithm: unverifiable, not invalid.
+        let parameters = try XCTUnwrap((dataSet.datasetElements.first { $0.tagCode().uppercased() == "4FFE0001" } as? DataSequence)?.items.first)
+        let algorithm = try XCTUnwrap(parameters.elements.first { $0.tagCode() == "04000015" })
+        XCTAssertTrue(algorithm.setValue("SHA3"))
+        XCTAssertEqual(problem(), .unsupportedAlgorithm("SHA3"))
+        guard case .unverifiable = DICOMSignatureVerification.verify(dataSet).first?.status else { return XCTFail() }
+        XCTAssertTrue(algorithm.setValue("SHA256"))
+
+        // A signed element removed.
+        let patientID = try XCTUnwrap(dataSet.element(forTagName: "PatientID"))
+        _ = dataSet.remove(dataElement: patientID)
+        XCTAssertEqual(problem(), .missingElements(["00100020"]))
+        XCTAssertEqual(DICOMSignatureVerification.verify(dataSet).first?.status, .invalid)
+    }
+
+    func testDateTime() throws {
+        let date = try XCTUnwrap(DICOMSignatureVerification.date(fromDateTime: "20270115103000.5+0100"))
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let expected = try XCTUnwrap(utc.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 9, minute: 30)))
+        XCTAssertEqual(date.timeIntervalSince(expected), 0.5, accuracy: 0.001)
+        XCTAssertEqual(DICOMSignatureVerification.date(fromDateTime: "2027")?.timeIntervalSince1970, 1_798_761_600)
+        XCTAssertNil(DICOMSignatureVerification.date(fromDateTime: "garbage"))
+        XCTAssertNil(DICOMSignatureVerification.date(fromDateTime: "20271340"))
+    }
+
     func testRefusals() throws {
         XCTAssertThrowsError(try signer(.md5))
         XCTAssertThrowsError(try signer(.ripemd160))

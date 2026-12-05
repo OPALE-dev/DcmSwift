@@ -518,8 +518,12 @@ conformance without that evidence.
   not checked.
 - Encrypted attributes: no Triple-DES content encryption, key agreement, or
   symmetric key-encryption keys.
-- Digital Signatures: no certified timestamps, and certificates are not
-  checked against trusted authorities or revocation lists.
+- Digital Signatures: certified timestamps are reported, not verified;
+  certificates are evaluated against the system trust settings on Apple
+  platforms only, without fetching intermediate certificates or checking
+  revocation lists; the profile a signature meets is inferred from the data
+  set (who signed, which tells Creator from Authorization RSA, is not known);
+  a MAC mismatch does not say which signed Data Element changed.
 - Audit: messages are sent, not received; a collector that cannot be reached
   loses the messages, which are logged as errors.
 - De-identification does not inspect Pixel Data (burned-in annotations) nor

@@ -295,6 +295,13 @@ for result in DICOMSignatureVerification.verify(dataSet) {
 }
 ```
 
+An invalid signature gives its ``DICOMSignatureVerification/problem``: a MAC
+mismatch when the signed data changed, a signature mismatch when the Signature
+does not open with the key of the certificate. Each result also gives the MAC
+parameters, the purpose, the profiles met, and the Certificate of Signer, which
+`verify(_:evaluatesTrust:)` evaluates against the system trust settings on
+Apple platforms when asked.
+
 ## Other helpers
 
 The library also provides helpers for DICOM dates, times, UIDs, tags, VRs,
