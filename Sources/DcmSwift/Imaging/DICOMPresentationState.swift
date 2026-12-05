@@ -338,11 +338,13 @@ public struct DICOMPresentationState: Sendable, Equatable {
     /// Grayscale Softcopy Presentation State Storage.
     public static let grayscaleSOPClassUID = "1.2.840.10008.5.1.4.1.1.11.1"
 
-    /// Whether a Data Set is a presentation state: by its SOP Class, or by its Modality.
+    /// Whether a Data Set is a presentation state: by its SOP Class, or by its Modality; a Structured Display is not.
     public static func isPresentationState(_ dataSet: DataSet) -> Bool {
         let scope = DICOMAttributeScope(dataset: dataSet)
-        return (scope.strings("SOPClassUID").first ?? "").hasPrefix("1.2.840.10008.5.1.4.1.1.11.")
-            || scope.strings("Modality").first == "PR"
+        let sopClass = scope.strings("SOPClassUID").first ?? ""
+        // A Structured Display is of modality PR too, but presents no image itself.
+        guard sopClass != DICOMStructuredDisplay.sopClassUID else { return false }
+        return sopClass.hasPrefix("1.2.840.10008.5.1.4.1.1.11.") || scope.strings("Modality").first == "PR"
     }
 
     /// Whether the state references a frame of an image, from 0.

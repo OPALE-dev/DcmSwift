@@ -599,7 +599,7 @@ extension DICOMHangingProtocol {
 }
 
 /// The attributes of a Data Set or of an Item, and where they are, for issues.
-private struct HangingFields {
+struct HangingFields {
     let elements: [DataElement]
     let context: String
 

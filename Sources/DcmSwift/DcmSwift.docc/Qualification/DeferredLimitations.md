@@ -326,6 +326,13 @@ conformance without that evidence.
   the application. Selector values of OB, OD, OF, OL, OW and UN are
   reported, not read. The Hanging Protocol Query/Retrieve
   information models (PS3.4 U) are not offered.
+- Structured Displays (PS3.3 A.33.5) are read and written as objects; their
+  layout is not applied by the library. Icon Image Sequence, alternate
+  content descriptions, Content Creator's Identification Code and
+  Referenced Segment Number are not read nor written; a reference whose
+  series is unknown is written in its box but left out of the Common
+  Instance Reference Module. Defined terms other than those of the 2026d
+  edition (layout types) are reported, not refused.
 - The view of a frame of a multi-frame breast image is read from the
   Functional Group that holds View Code Sequence, whichever macro it is,
   without checking that the IOD places it there; View Position is read at
@@ -349,7 +356,7 @@ conformance without that evidence.
 - Semantic APIs read Structured Reports, waveforms, segmentations, parametric
   maps, encapsulated documents, hanging protocols, and radiotherapy objects, each checked
   against an independent tool; making them is limited to Structured Reports,
-  BINARY segmentations, hanging protocols, encapsulated documents, and Secondary Capture and
+  BINARY segmentations, hanging protocols, structured displays, encapsulated documents, and Secondary Capture and
   VL Photographic images from outside DICOM. Writing the others, and
   the object families not yet modelled, are Phases 6 to 8 of the
   implementation plan; the topics left out of scope are listed there.
