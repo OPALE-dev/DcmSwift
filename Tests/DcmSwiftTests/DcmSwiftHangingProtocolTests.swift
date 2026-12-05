@@ -81,7 +81,7 @@ final class DcmSwiftHangingProtocolTests: XCTestCase {
                           HP.FilterOperation(selector: HP.Selector(attribute: 0x0008_0008), presence: .present, usage: .match)],
                 sorts: [HP.SortingOperation(category: "ALONG_AXIS"),
                         HP.SortingOperation(selector: HP.Selector(attribute: 0x0020_0013, valueNumber: 1), direction: .decreasing)],
-                reformatting: HP.Reformatting(type: "MPR", thickness: 2.5, interval: 1.25, initialViewDirection: "AXIAL"),
+                reformatting: HP.Reformatting(type: "MPR", thickness: 2.5, interval: 1.25, initialViewDirection: "TRANSVERSE"),
                 patientOrientation: ["L", "P"], voiType: "LUNG", showGrayscaleInverted: false,
                 showPatientDemographics: true, showAcquisitionTechniques: false)
         }

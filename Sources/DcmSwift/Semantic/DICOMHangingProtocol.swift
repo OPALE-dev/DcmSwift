@@ -321,7 +321,7 @@ public struct DICOMHangingProtocol: Sendable, Equatable {
         /// Reformatting Thickness and Interval (0072,0512), (0072,0514), in millimeters.
         public var thickness: Double?
         public var interval: Double?
-        /// Reformatting Operation Initial View Direction (0072,0516): SAGITTAL, AXIAL, CORONAL or OBLIQUE.
+        /// Reformatting Operation Initial View Direction (0072,0516): SAGITTAL, TRANSVERSE, CORONAL or OBLIQUE.
         public var initialViewDirection: String?
         /// 3D Rendering Type (0072,0520): MIP, SURFACE, VOLUME, and sub-types.
         public var renderingTypes: [String]
