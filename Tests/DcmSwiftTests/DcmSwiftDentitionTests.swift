@@ -111,6 +111,25 @@ final class DcmSwiftDentitionTests: XCTestCase {
         XCTAssertTrue(anatomy.impliedTeeth(laterality: "L").isEmpty)
     }
 
+    func testTheCodesOfAJaw() throws {
+        let terminology = DICOMTerminology.shared
+        let regions = try XCTUnwrap(terminology.contextGroup(4016)).codes
+        let arches = try XCTUnwrap(terminology.contextGroup(4061)).codes
+        for jaw in DICOMDentalAnatomy.Jaw.allCases {
+            XCTAssertTrue(regions.contains { $0.sameConcept(as: jaw.region) && $0.meaning == jaw.region.meaning }, "\(jaw)")
+            XCTAssertTrue(arches.contains { $0.sameConcept(as: jaw.arch) && $0.meaning == jaw.arch.meaning }, "\(jaw)")
+            XCTAssertEqual(DICOMDentalAnatomy.Jaw(code: jaw.region), jaw)
+            XCTAssertEqual(DICOMDentalAnatomy.Jaw(code: jaw.arch), jaw)
+        }
+        XCTAssertEqual(DICOMDentalAnatomy.Jaw(code: DICOMCode("T-11170", scheme: "SRT", meaning: "Mandibular dental arch")), .mandible)
+        XCTAssertEqual(DICOMDentalAnatomy.Jaw(code: DICOMCode("x", scheme: "99LOCAL", meaning: "Upper jaw, maxilla")), .maxilla)
+        XCTAssertNil(DICOMDentalAnatomy.Jaw(code: DICOMCode("123851003", scheme: "SCT", meaning: "Mouth")))
+        var anatomy = DICOMDentalAnatomy()
+        anatomy.regions = [DICOMDentalAnatomy.Jaw.maxilla.region]
+        XCTAssertEqual(anatomy.jaws?.upper, true)
+        XCTAssertEqual(anatomy.jaws?.lower, false)
+    }
+
     func testTheTeethOfAFrame() throws {
         let frames = DICOMDataSetBuilder()
         frames.set("NumberOfFrames", "2")
