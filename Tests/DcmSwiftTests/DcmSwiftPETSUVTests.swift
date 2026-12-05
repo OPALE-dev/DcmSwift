@@ -86,4 +86,58 @@ final class DcmSwiftPETSUVTests: XCTestCase {
         XCTAssertEqual(refusal(empty), .missing("RadiopharmaceuticalInformationSequence"))
         XCTAssertEqual(DICOMPETSUV.Refusal.units("CNTS").description, "Units (0054,1001) is CNTS, not BQML")
     }
+
+    // MARK: - Quantitative SPECT
+
+    /// A SPECT in Bq/ml: 70 kg, 740 MBq of ⁹⁹ᵐTc (half life 21624 s) started at 08:30:00, acquired at 11:30:00.
+    private func spect(_ change: [String: String?] = [:], radiopharmaceutical: [String: String?] = [:]) throws -> DataSet {
+        var values: [String: String?] = ["Units": nil, "CorrectedImage": nil, "DecayCorrection": nil, "SeriesTime": nil, "SeriesDate": nil,
+                                         "Modality": "NM", "AcquisitionDate": "20261204", "AcquisitionTime": "113000"]
+        values.merge(change) { $1 }
+        var inItem: [String: String?] = ["RadionuclideTotalDose": "740", "RadionuclideHalfLife": "21624",
+                                         "RadiopharmaceuticalStartTime": "083000"]
+        inItem.merge(radiopharmaceutical) { $1 }
+        return try image(values, radiopharmaceutical: inItem)
+    }
+
+    private func nmRefusal(_ dataSet: DataSet) -> DICOMPETSUV.Refusal? {
+        do { _ = try DICOMPETSUV(nuclearMedicine: dataSet); return nil } catch { return error }
+    }
+
+    func testSUVOfAQuantitativeSPECTWorkedByHand() throws {
+        // Not corrected for decay: the dose decayed over 3 h to the start of the acquisition.
+        let suv = try DICOMPETSUV(nuclearMedicine: try spect())
+        XCTAssertEqual(suv.totalDose, 740e6)
+        XCTAssertEqual(suv.elapsed, 10800)
+        XCTAssertEqual(suv.reference, "AcquisitionTime")
+        XCTAssertEqual(suv.decayCorrection, "")
+        // 740 MBq × 2^(−10800 / 21624) = 523.46 MBq; 10 000 Bq/ml × 70 000 g ÷ 523.46 MBq = 1.3373.
+        XCTAssertEqual(suv.decayedDose / 1e6, 523.46, accuracy: 0.01)
+        XCTAssertEqual(suv.suv(10000), 1.3373, accuracy: 0.0001)
+        // Decay Correction DateTime comes first, then Acquisition DateTime; Series Date and Time last.
+        let corrected = try DICOMPETSUV(nuclearMedicine: try spect(["DecayCorrection": "START", "DecayCorrectionDateTime": "20261204120000",
+                                                                    "AcquisitionDateTime": "20261204113000"]))
+        XCTAssertEqual(corrected.elapsed, 12600)
+        XCTAssertEqual(corrected.reference, "DecayCorrectionDateTime")
+        XCTAssertEqual(corrected.suv(10000), 1.4167, accuracy: 0.0001)
+        let series = try DICOMPETSUV(nuclearMedicine: try spect(["AcquisitionTime": nil, "AcquisitionDate": nil,
+                                                                 "SeriesDate": "20261204", "SeriesTime": "113000"]))
+        XCTAssertEqual(series.reference, "SeriesTime")
+        XCTAssertEqual(series.elapsed, 10800)
+        // To the administration: not decayed.
+        let admin = try DICOMPETSUV(nuclearMedicine: try spect(["DecayCorrection": "ADMIN"]))
+        XCTAssertNil(admin.elapsed)
+        XCTAssertNil(admin.reference)
+        XCTAssertEqual(admin.suv(10000), 10000 * 70000 / 740e6, accuracy: 1e-9)
+    }
+
+    func testEachEntryMissingOrInconsistentRefusesTheSUVOfASPECT() throws {
+        XCTAssertEqual(nmRefusal(try spect(["DecayCorrection": "LATER"])), .decayCorrection("LATER"))
+        XCTAssertEqual(nmRefusal(try spect(["PatientWeight": nil])), .missing("PatientWeight"))
+        XCTAssertEqual(nmRefusal(try spect(radiopharmaceutical: ["RadionuclideTotalDose": "0"])), .invalid("RadionuclideTotalDose", "0"))
+        XCTAssertEqual(nmRefusal(try spect(["AcquisitionTime": nil])), .missing("AcquisitionDateTime"))
+        XCTAssertEqual(nmRefusal(try spect(["DecayCorrectionDateTime": "2026"])), .invalid("DecayCorrectionDateTime", "2026"))
+        XCTAssertEqual(nmRefusal(try spect(radiopharmaceutical: ["RadiopharmaceuticalStartTime": "120000"])), .startsAfter("AcquisitionTime"))
+        XCTAssertFalse(DICOMPETSUV.Refusal.noActivity(nil).description.isEmpty)
+    }
 }

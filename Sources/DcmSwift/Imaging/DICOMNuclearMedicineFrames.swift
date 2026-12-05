@@ -8,7 +8,8 @@
 //  interval, time slot, slice, angular view or time slice; Image Type value
 //  3 (C.8.4.9) says which vectors the image has and how its frames follow one
 //  another. The Energy Window, Detector, Rotation and Phase Information
-//  Sequences (C.8.4.10 to C.8.4.14) say what an index stands for. A vector missing or
+//  Sequences (C.8.4.10 to C.8.4.14) say what an index stands for, and the
+//  Gated Information Sequence (C.8.4.13) its R-R intervals and time slots. A vector missing or
 //  inconsistent is reported, not corrected: the frames are decomposed as far
 //  as their vectors go.
 //
@@ -164,6 +165,31 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         public let frames: Int?
     }
 
+    /// An Item of the Data Information Sequence (0054,0063), PS3.3 C.8.4.13: the beats of an R-R interval, for
+    /// the sum of all angular views or for one of them (GATED TOMO).
+    public struct GatedData: Sendable, Equatable {
+        /// Frame Time (0018,1063), the nominal time of a frame, and Nominal Interval (0018,1062), in milliseconds.
+        public let frameTime: Double?
+        public let nominalInterval: Double?
+        /// Low and High R-R Value (0018,1081), (0018,1082), in milliseconds.
+        public let lowRR: Double?
+        public let highRR: Double?
+        /// Intervals Acquired (0018,1083) and Intervals Rejected (0018,1084): the beats accepted and rejected.
+        public let intervalsAcquired: Int?
+        public let intervalsRejected: Int?
+        /// Time Slot Time (0054,0073) of each Item of Time Slot Information Sequence (0054,0072), in milliseconds:
+        /// the time the time slot accumulated events; nil where an Item has none.
+        public let timeSlotTimes: [Double?]
+    }
+
+    /// An Item of the Gated Information Sequence (0054,0062), PS3.3 C.8.4.13: an R-R interval.
+    public struct GatedInterval: Sendable, Equatable {
+        /// Trigger Time (0018,1060), in milliseconds, and Cardiac Framing Type (0018,1064).
+        public let triggerTime: Double?
+        public let framingType: String?
+        public let data: [GatedData]
+    }
+
     /// What keeps the frames from being decomposed as their Image Type says.
     public enum Issue: Sendable, Equatable, CustomStringConvertible {
         /// Image Type value 3 is absent or not an NM one: its value; the kind is inferred from the vectors.
@@ -206,6 +232,8 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
     public let energyWindows: [EnergyWindow]
     public let rotations: [Rotation]
     public let phases: [Phase]
+    /// The R-R intervals of a gated image, in the order of the R-R Interval Vector.
+    public let gatedIntervals: [GatedInterval]
     /// Spacing Between Slices (0018,0088), else Slice Thickness (0018,0050), in millimeters.
     public let sliceSpacing: Double?
     /// The plane of the image at the top level, when written there.
@@ -290,6 +318,16 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         phases = items("PhaseInformationSequence").map { item in
             Phase(delay: item.doubles("PhaseDelay")?.first, frameDuration: item.doubles("ActualFrameDuration")?.first,
                   frames: item.integer("NumberOfFramesInPhase"))
+        }
+        gatedIntervals = items("GatedInformationSequence").map { item in
+            GatedInterval(triggerTime: item.doubles("TriggerTime")?.first, framingType: text(item, "CardiacFramingType"),
+                          data: item.items("DataInformationSequence").map { data in
+                let data = DICOMAttributeScope(item: data)
+                return GatedData(frameTime: data.doubles("FrameTime")?.first, nominalInterval: data.doubles("NominalInterval")?.first,
+                                 lowRR: data.doubles("LowRRValue")?.first, highRR: data.doubles("HighRRValue")?.first,
+                                 intervalsAcquired: data.integer("IntervalsAcquired"), intervalsRejected: data.integer("IntervalsRejected"),
+                                 timeSlotTimes: data.items("TimeSlotInformationSequence").map { DICOMAttributeScope(item: $0).doubles("TimeSlotTime")?.first })
+            })
         }
         sliceSpacing = (scope.doubles("SpacingBetweenSlices") ?? scope.doubles("SliceThickness"))?.first.flatMap { $0 > 0 ? $0 : nil }
         plane = scope.doubles("ImagePositionPatient").flatMap { position in

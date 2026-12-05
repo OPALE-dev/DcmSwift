@@ -271,7 +271,129 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         XCTAssertThrowsError(try zero.acquisitionTime()) { XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .invalid("ActualFrameDuration", "0.0")) }
         let gated = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
             type: "RECON GATED TOMO", frames: 2, vectors: [(.rrInterval, [1, 1]), (.timeSlot, [1, 2]), (.slice, [1, 1])])))
-        XCTAssertThrowsError(try gated.acquisitionTime()) { XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .gated(.reconGatedTomo)) }
-        XCTAssertFalse(DICOMNuclearMedicineQuantitation.TimeRefusal.gated(.reconGatedTomo).description.isEmpty)
+        XCTAssertThrowsError(try gated.acquisitionTime()) {
+            XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .missing("GatedInformationSequence"))
+        }
+        XCTAssertFalse(DICOMNuclearMedicineQuantitation.TimeRefusal.gated(.gatedTomo).description.isEmpty)
+    }
+
+    /// The Gated Information of an image: one R-R interval, its Data Information Items each with Frame Time 50 ms,
+    /// 600 beats accepted and the Time Slot Time of each slot when given.
+    private func gatedInformation(_ builder: DICOMDataSetBuilder, items: [[Double?]]) {
+        builder.sequence("GatedInformationSequence", items: [{ (interval: DataItem) in
+            builder.set("TriggerTime", ["0"], in: interval)
+            builder.set("CardiacFramingType", "FORW", in: interval)
+            builder.sequence("DataInformationSequence", in: interval, items: items.map { slots in
+                { (data: DataItem) in
+                    builder.set("FrameTime", ["50"], in: data)
+                    builder.set("NominalInterval", ["800"], in: data)
+                    builder.set("IntervalsAcquired", ["600"], in: data)
+                    builder.set("IntervalsRejected", ["12"], in: data)
+                    builder.sequence("TimeSlotInformationSequence", in: data, items: slots.map { time in
+                        { (slot: DataItem) in if let time { builder.set("TimeSlotTime", [String(time)], in: slot) } }
+                    })
+                }
+            })
+        }])
+    }
+
+    func testTheTimeOfATimeSlotOfAGatedImage() throws {
+        // Eight slots: the last one received 25 s rather than the 30 s of 50 ms × 600 beats; the seventh gives none.
+        let times: [Double?] = [30_000, 30_000, 30_000, 30_000, 30_000, 30_000, nil, 25_000]
+        let recon = image(type: "RECON GATED TOMO", frames: 16, vectors: [(.rrInterval, Array(repeating: 1, count: 16)),
+                                                                          (.timeSlot, (1...8).flatMap { [$0, $0] }),
+                                                                          (.slice, Array(repeating: [1, 2], count: 8).flatMap { $0 })]) { builder in
+            self.gatedInformation(builder, items: [times])
+        }
+        let frames = try XCTUnwrap(DICOMNuclearMedicineFrames(dataSet: recon))
+        XCTAssertEqual(frames.gatedIntervals.first?.framingType, "FORW")
+        XCTAssertEqual(frames.gatedIntervals.first?.data.first?.intervalsRejected, 12)
+        XCTAssertEqual(frames.gatedIntervals.first?.data.first?.timeSlotTimes, times)
+        let quantitation = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: recon))
+        let first = try quantitation.acquisitionTime(frame: 0)
+        XCTAssertEqual(first.seconds, 30)
+        XCTAssertEqual(first.gated, .init(rrInterval: 1, timeSlot: 1, angularView: nil, timeSlotTime: 30_000, frameTime: 50, intervalsAcquired: 600))
+        XCTAssertEqual(try quantitation.acquisitionTime(frame: 15).seconds, 25)
+        // Without its Time Slot Time: Frame Time × Intervals Acquired, approximately.
+        let seventh = try quantitation.acquisitionTime(frame: 12)
+        XCTAssertEqual(seventh.seconds, 30)
+        XCTAssertEqual(seventh.gated?.timeSlot, 7)
+        XCTAssertTrue(try XCTUnwrap(seventh.gated).isApproximate)
+
+        // GATED TOMO: one Data Information Item for every view gives no time to a projection; one a view does.
+        let vectors: [(DICOMNuclearMedicineFrames.Vector, [Int])] = [(.energyWindow, [1, 1, 1, 1]), (.detector, [1, 1, 1, 1]),
+                                                                     (.rotation, [1, 1, 1, 1]), (.rrInterval, [1, 1, 1, 1]),
+                                                                     (.timeSlot, [1, 2, 1, 2]), (.angularView, [1, 1, 2, 2])]
+        let together = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(type: "GATED TOMO", frames: 4, vectors: vectors) { builder in
+            self.gatedInformation(builder, items: [[1000, 1000]])
+        }))
+        XCTAssertThrowsError(try together.acquisitionTime(frame: 2)) {
+            XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .gated(.gatedTomo))
+        }
+        let byView = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(type: "GATED TOMO", frames: 4, vectors: vectors) { builder in
+            self.gatedInformation(builder, items: [[1000, 1200], [1100, 900]])
+        }))
+        XCTAssertEqual(try byView.acquisitionTime(frame: 3).seconds, 0.9)
+        XCTAssertEqual(try byView.acquisitionTime(frame: 3).gated?.angularView, 2)
+
+        // A slot with neither, and GATED with Frame Time alone.
+        let planar = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: image(
+            type: "GATED", frames: 2, vectors: [(.energyWindow, [1, 1]), (.detector, [1, 1]), (.rrInterval, [1, 1]), (.timeSlot, [1, 2])]) { builder in
+            builder.sequence("GatedInformationSequence", items: [{ (interval: DataItem) in
+                builder.sequence("DataInformationSequence", in: interval, items: [{ (data: DataItem) in builder.set("FrameTime", ["50"], in: data) }])
+            }])
+        }))
+        XCTAssertThrowsError(try planar.acquisitionTime(frame: 1)) {
+            XCTAssertEqual($0 as? DICOMNuclearMedicineQuantitation.TimeRefusal, .slotTime(2))
+        }
+    }
+
+    func testActivityByASeparateMappingObjectAndTheSUVOfASPECT() throws {
+        let spect = reconstruction { builder in
+            builder.set("SOPInstanceUID", "1.2.357.1")
+            builder.set("Units", "CNTS")
+            builder.set("PatientWeight", ["70"])
+            builder.set("AcquisitionDate", "20261204")
+            builder.set("AcquisitionTime", "113000")
+            builder.sequence("RadiopharmaceuticalInformationSequence", items: [{ item in
+                builder.set("RadionuclideTotalDose", ["740"], in: item)
+                builder.set("RadionuclideHalfLife", ["21624"], in: item)
+                builder.set("RadiopharmaceuticalStartTime", "083000", in: item)
+            }])
+        }
+        // Counts alone: no SUV, and why.
+        let counts = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: spect))
+        XCTAssertEqual(counts.suv, .failure(.noActivity("CNTS")))
+        XCTAssertNil(counts.suv(ofModality: 100))
+
+        // A Real World Value Mapping object of the study that names the image: 12.5 Bq/ml a count.
+        func object(uid: String) -> DICOMRealWorldValueMappingObject? {
+            let builder = DICOMDataSetBuilder()
+            builder.set("SOPClassUID", DICOMRealWorldValueMappingObject.sopClassUID)
+            builder.set("ContentLabel", "QSPECT")
+            builder.sequence("ReferencedImageRealWorldValueMappingSequence", items: [{ (group: DataItem) in
+                builder.sequence("RealWorldValueMappingSequence", in: group, items: [{ (item: DataItem) in
+                    builder.set("LUTLabel", "activity", in: item)
+                    builder.set("RealWorldValueSlope", self.double(12.5), vr: .FD, in: item)
+                    builder.set("RealWorldValueIntercept", self.double(0), vr: .FD, in: item)
+                    builder.code("MeasurementUnitsCodeSequence", DICOMCode("Bq/mL", scheme: "UCUM", meaning: "becquerels per milliliter"), in: item)
+                }])
+                builder.sequence("ReferencedImageSequence", in: group, items: [{ (image: DataItem) in
+                    builder.set("ReferencedSOPInstanceUID", uid, in: image)
+                }])
+            }])
+            return DICOMRealWorldValueMappingObject(dataSet: builder.finish())
+        }
+        let other = try XCTUnwrap(object(uid: "1.2.357.9")), naming = try XCTUnwrap(object(uid: "1.2.357.1"))
+        XCTAssertNil(try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: spect, objects: [other])).activity)
+        let mapped = try XCTUnwrap(DICOMNuclearMedicineQuantitation(dataSet: spect, objects: [other, naming]))
+        guard case .object(let mapping, let index)? = mapped.activity else { return XCTFail("no mapping of the object") }
+        XCTAssertEqual(index, 1)
+        XCTAssertEqual(mapping.label, "activity")
+        XCTAssertEqual(mapped.activity?.mapping, mapping)
+        XCTAssertEqual(mapped.activity(ofModality: 800), 10_000)
+        // 10 000 Bq/ml, 70 kg, 740 MBq decayed over 3 h: SUVbw 1.3373.
+        XCTAssertEqual(try XCTUnwrap(mapped.suv(ofModality: 800)), 1.3373, accuracy: 0.0001)
+        XCTAssertEqual(try mapped.suv.get().reference, "AcquisitionTime")
     }
 }

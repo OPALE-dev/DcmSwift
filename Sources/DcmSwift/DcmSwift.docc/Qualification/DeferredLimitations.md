@@ -270,8 +270,7 @@ conformance without that evidence.
 ## Semantic conformance beyond encoding
 
 - NM frames by vectors (`DICOMNuclearMedicineFrames`, PS3.3 C.8.4.8): the
-  Gated Information Sequence (R-R intervals, Trigger Time) and the Time Slot
-  Information Sequence are not read; the angle of a projection follows Start
+  angle of a projection follows Start
   Angle, Angular Step and Rotation Direction only, without Radial Position or
   Type of Detector Motion; the planes of reconstructed slices assume they
   follow row × column from the first Detector Information Item. No
@@ -281,16 +280,23 @@ conformance without that evidence.
   (no automatic reorientation of a heart), and the planes are sampled
   trilinearly by `DICOMVolume.values(on:)`, one voxel thick. Not compared with
   an independent reorientation tool.
-- NM quantitation (`DICOMNuclearMedicineQuantitation`): no time is given to
-  a frame of a gated image (GATED, GATED TOMO, RECON GATED TOMO), the share of
-  the cycle each time slot received not being written; the counts per second
+- NM quantitation (`DICOMNuclearMedicineQuantitation`): a time slot without
+  Time Slot Time takes Frame Time × Intervals Acquired, which the standard
+  gives as approximate (a late slot may miss the shorter beats); a GATED TOMO
+  projection gets no time when one Data Information Item covers all its
+  views, and several rotations are not told apart there. The counts per second
   of a reconstruction take the counts of its slices as those of the whole
   acquisition, whatever the reconstruction did to them. The activity is that
-  of Units BQML or of a Real World Value Mapping in Bq/mL of the image itself,
-  not of a separate Real World Value Mapping object; nothing is decayed nor
-  corrected, Decay Correction and the radiopharmaceutical are read as written.
-  No SUV is calculated for NM (its Radionuclide Total Dose is in MBq). No
-  independent tool has been compared on vendor quantitative SPECT.
+  of the image's first frame (one mapping for all its slices), and the
+  values are not themselves decayed: only the dose of the SUV is.
+- SPECT SUV (`DICOMPETSUV(nuclearMedicine:)`): by body weight only; a
+  Radionuclide Total Dose written in Bq rather than the MBq of PS3.3
+  C.8.4.10.1.7 is not recognized; without decay correction the activity is
+  taken at the start of the acquisition, its decay during the acquisition
+  left out; Corrected Image is not required to hold ATTN or DECY; offsets
+  from UTC are ignored. No independent tool (vendor workstation, or a
+  reference implementation on public vendor quantitative SPECT) was
+  reachable offline: the SUV is checked against cases worked by hand only.
 - IOD validation (PS3.3) evaluates only the conditions that test attributes
   (about three in five), does not apply Defined Terms and Context Groups, and
   does not report attributes the IOD does not allow.

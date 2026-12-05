@@ -8,7 +8,9 @@
 //  the pixels are corrected to (PS3.3 C.8.9.1 PET Series, C.8.9.2 PET
 //  Isotope, C.8.9.4 PET Image). An entry missing or inconsistent refuses
 //  the calculation and is named: nothing is guessed. A value of analysis,
-//  whose entries stay readable; not for diagnostic use.
+//  whose entries stay readable; not for diagnostic use. The same calculation
+//  for a quantitative SPECT (PS3.3 C.8.4.10): its dose in MBq, decayed to the
+//  Decay Correction DateTime (0018,9701) or the start of the acquisition.
 //
 
 import Foundation
@@ -29,6 +31,11 @@ public struct DICOMPETSUV: Sendable, Equatable {
         case invalid(String, String)
         /// The radiopharmaceutical starts after the series does.
         case startsAfterSeries
+        /// The radiopharmaceutical starts after the time the dose is decayed to: its keyword.
+        case startsAfter(String)
+        /// The values of an NM image are not in Bq/ml: Units (0054,1001), nil when absent; no Real World Value
+        /// Mapping in Bq/mL either.
+        case noActivity(String?)
 
         public var description: String {
             switch self {
@@ -38,6 +45,8 @@ public struct DICOMPETSUV: Sendable, Equatable {
             case .missing(let keyword): "\(keyword) is absent"
             case .invalid(let keyword, let value): "\(keyword) is \(value)"
             case .startsAfterSeries: "the radiopharmaceutical starts after the series"
+            case .startsAfter(let keyword): "the radiopharmaceutical starts after \(keyword)"
+            case .noActivity(let units): "Units (0054,1001) is \(units ?? "absent") and no Real World Value Mapping gives Bq/mL"
             }
         }
     }
@@ -49,12 +58,17 @@ public struct DICOMPETSUV: Sendable, Equatable {
     /// Radionuclide Half Life (0018,1075), in seconds.
     public let halfLife: Double
     /// Decay Correction (0054,1102): START, the pixels corrected to the
-    /// start of the series, or ADMIN, to the administration.
+    /// start of the series, or ADMIN, to the administration; for an NM image
+    /// also NONE, or empty when absent.
     public let decayCorrection: String
     /// The seconds from the start of the radiopharmaceutical to the Series
     /// Date and Time (0008,0021), (0008,0031); nil when the pixels are
     /// corrected to the administration, where it does not count.
     public let elapsed: Double?
+    /// The keyword of the time the dose is decayed to: SeriesTime for a PET
+    /// image; for an NM image, DecayCorrectionDateTime, AcquisitionDateTime,
+    /// AcquisitionTime or SeriesTime. Nil when it is not decayed.
+    public var reference: String? = nil
 
     /// The dose at the time the pixels are corrected to, in becquerels.
     public var decayedDose: Double {
@@ -69,12 +83,14 @@ public struct DICOMPETSUV: Sendable, Equatable {
     /// - Parameter concentration: in Bq/ml.
     public func suv(_ concentration: Double) -> Double { concentration * factor }
 
-    public init(weight: Double, totalDose: Double, halfLife: Double, decayCorrection: String = "START", elapsed: Double?) {
+    public init(weight: Double, totalDose: Double, halfLife: Double, decayCorrection: String = "START", elapsed: Double?,
+                reference: String? = nil) {
         self.weight = weight
         self.totalDose = totalDose
         self.halfLife = halfLife
         self.decayCorrection = decayCorrection
         self.elapsed = elapsed
+        self.reference = reference ?? (elapsed == nil ? nil : "SeriesTime")
     }
 
     /// Reads the entries of a PET image.
@@ -133,6 +149,90 @@ public struct DICOMPETSUV: Sendable, Equatable {
         }
         guard start <= series else { throw .startsAfterSeries }
         elapsed = series - start
+        reference = "SeriesTime"
+    }
+
+    /// Reads the entries of a quantitative NM image, a SPECT reconstruction in Bq/ml (PS3.3 C.8.4.10): Patient's
+    /// Weight, and of the first Radiopharmaceutical Information Item, Radionuclide Total Dose in MBq and Half Life.
+    /// Decay Correction ADMIN: the dose is not decayed. Otherwise (START, NONE or absent) the dose is decayed from
+    /// the start of the radiopharmaceutical to Decay Correction DateTime (0018,9701), else to the start of the
+    /// acquisition: Acquisition DateTime (0008,002A), else Acquisition Date and Time, else Series Date and Time.
+    /// Without decay correction the activity is taken at the start of the acquisition, its decay during the
+    /// acquisition left out. What gives the values in Bq/ml is not checked here: see
+    /// ``DICOMNuclearMedicineQuantitation/suv``.
+    ///
+    /// - Parameter dataSet: the NM image.
+    /// - Throws: the first entry that refuses the calculation.
+    public init(nuclearMedicine dataSet: DataSet) throws(Refusal) {
+        func text(_ keyword: String) -> String? {
+            let value = (dataSet.element(forTagName: keyword)?.decodedTexts?.joined(separator: "\\") ?? dataSet.string(forTag: keyword))?
+                .trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+            return value.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        func positive(_ keyword: String, _ value: String?) throws(Refusal) -> Double {
+            guard let value else { throw .missing(keyword) }
+            guard let number = Double(value), number > 0, number.isFinite else { throw .invalid(keyword, value) }
+            return number
+        }
+        let correction = text("DecayCorrection")?.uppercased()
+        if let correction, !["START", "ADMIN", "NONE"].contains(correction) { throw .decayCorrection(correction) }
+        weight = try positive("PatientWeight", text("PatientWeight"))
+        guard let item = (dataSet.element(forTagName: "RadiopharmaceuticalInformationSequence") as? DataSequence)?.items.first else {
+            throw .missing("RadiopharmaceuticalInformationSequence")
+        }
+        func inItem(_ keyword: String) -> String? {
+            let value = item.element(withName: keyword)?.decodedTexts?.first?.trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
+            return value.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        // In MBq in an NM image (PS3.3 C.8.4.10.1.7): in Bq here.
+        totalDose = try positive("RadionuclideTotalDose", inItem("RadionuclideTotalDose")) * 1e6
+        halfLife = try positive("RadionuclideHalfLife", inItem("RadionuclideHalfLife"))
+        decayCorrection = correction ?? ""
+        guard correction != "ADMIN" else {
+            elapsed = nil
+            return
+        }
+        // The time the dose is decayed to, and its day for a start written as a time alone.
+        func dateTime(_ keyword: String) throws(Refusal) -> (seconds: Double, day: String)? {
+            guard let value = text(keyword) else { return nil }
+            guard value.count >= 10, let seconds = Self.seconds(date: String(value.prefix(8)), time: String(value.dropFirst(8))) else {
+                throw .invalid(keyword, value)
+            }
+            return (seconds, String(value.prefix(8)))
+        }
+        func pair(_ date: String, _ time: String) throws(Refusal) -> (seconds: Double, day: String)? {
+            guard let day = text(date), let clock = text(time) else { return nil }
+            guard let seconds = Self.seconds(date: day, time: clock) else { throw .invalid(time, day + clock) }
+            return (seconds, day)
+        }
+        let found: (seconds: Double, day: String, keyword: String)
+        if let value = try dateTime("DecayCorrectionDateTime") {
+            found = (value.seconds, value.day, "DecayCorrectionDateTime")
+        } else if let value = try dateTime("AcquisitionDateTime") {
+            found = (value.seconds, value.day, "AcquisitionDateTime")
+        } else if let value = try pair("AcquisitionDate", "AcquisitionTime") {
+            found = (value.seconds, value.day, "AcquisitionTime")
+        } else if let value = try pair("SeriesDate", "SeriesTime") {
+            found = (value.seconds, value.day, "SeriesTime")
+        } else {
+            throw .missing("AcquisitionDateTime")
+        }
+        let start: Double
+        if let value = inItem("RadiopharmaceuticalStartDateTime") {
+            guard value.count >= 10, let seconds = Self.seconds(date: String(value.prefix(8)), time: String(value.dropFirst(8))) else {
+                throw .invalid("RadiopharmaceuticalStartDateTime", value)
+            }
+            start = seconds
+        } else if let time = inItem("RadiopharmaceuticalStartTime") {
+            // A time alone is of the day of the reference: one later is refused, not moved to the day before.
+            guard let seconds = Self.seconds(date: found.day, time: time) else { throw .invalid("RadiopharmaceuticalStartTime", time) }
+            start = seconds
+        } else {
+            throw .missing("RadiopharmaceuticalStartDateTime")
+        }
+        guard start <= found.seconds else { throw .startsAfter(found.keyword) }
+        elapsed = found.seconds - start
+        reference = found.keyword
     }
 
     /// The seconds of a DA and a TM (or the time of a DT, its offset from
