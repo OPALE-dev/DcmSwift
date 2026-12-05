@@ -572,11 +572,21 @@ Instances are placed on one clock by their dates: Acquisition DateTime, else
 Content Date and Time, else Acquisition Date and Time, with the offset they
 carry or Timezone Offset From UTC, else as UTC; two undated instances, or two
 whose clocks are not synchronized (Acquisition Time Synchronized N), are not
-aligned by DcmSwift. Trigger Time and Trigger Time Offset are read but not
-used to align instances by their trigger. Frame Delay is counted from Content
-Time as C.7.6.5 says; without Content Time, from the reference. An R wave is
-recognized by the meaning or code of its annotation (R wave, R peak,
-MDC_ECG_WAVC_RWAVE), not by a context group.
+aligned by their dates. `DICOMWaveformAlignment` then aligns them by the
+trigger: Trigger Time (0018,1060) is taken from the trigger to the first frame,
+and a Frame Time Vector without Trigger Time as counted from the trigger; the
+Nominal Cardiac Trigger Delay Time of each frame of an enhanced image is not
+read. Without Trigger Time Offset (0018,1069), the trigger of the waveform is
+its first R wave, which is wrong when the waveform starts beats before the
+cine. Frame Delay is counted from Content Time as C.7.6.5 says; without
+Content Time, from the reference. An R wave is recognized by its code (MDC
+10:576 of CID 3335, its context-free form 655936, DCM 109043 of CID 3339,
+MDC_ECG_WAVC_RWAVE) or a meaning starting with R wave or R peak; Hemodynamic
+Annotations (CID 3337, such as Beat detected) are not taken as R waves.
+`DICOMRWaveDetector` places a trigger, it does not analyse a rhythm: no
+band-pass filter, a fixed threshold at 30 % of the 98th percentile of the
+integrated slope, no search back for missed beats; pacing spikes and large
+T waves can be taken for R waves.
 
 ### MR Spectroscopy
 
