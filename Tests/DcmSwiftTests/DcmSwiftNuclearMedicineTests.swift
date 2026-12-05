@@ -396,4 +396,83 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(mapped.suv(ofModality: 800)), 1.3373, accuracy: 0.0001)
         XCTAssertEqual(try mapped.suv.get().reference, "AcquisitionTime")
     }
+
+    func testTheTimeOfEachFrameOfADynamicImageByItsPhase() throws {
+        // Phase 1: 3 frames of 10 s after 5 s, 1 s apart; phase 2: 2 frames of 60 s after 20 s; its frames written in reverse.
+        let dynamic = image(type: "DYNAMIC", frames: 5, vectors: [(.energyWindow, [1, 1, 1, 1, 1]), (.detector, [1, 1, 1, 1, 1]),
+                                                                  (.phase, [1, 1, 1, 2, 2]), (.timeSlice, [1, 2, 3, 2, 1])]) { builder in
+            builder.sequence("PhaseInformationSequence", items: [
+                { item in
+                    builder.set("ActualFrameDuration", ["10000"], in: item)
+                    builder.set("PhaseDelay", ["5000"], in: item)
+                    builder.set("PauseBetweenFrames", ["1000"], in: item)
+                    builder.set("NumberOfFramesInPhase", self.words([3]), vr: .US, in: item)
+                },
+                { item in
+                    builder.set("ActualFrameDuration", ["60000"], in: item)
+                    builder.set("PhaseDelay", ["20000"], in: item)
+                    builder.set("NumberOfFramesInPhase", self.words([2]), vr: .US, in: item)
+                },
+            ])
+        }
+        let frames = try XCTUnwrap(DICOMNuclearMedicineFrames(dataSet: dynamic))
+        XCTAssertEqual(frames.phases.first?.pause, 1000)
+        XCTAssertEqual(frames.timing(frame: 0), .init(start: 5000, duration: 10000, acquired: 10000))
+        XCTAssertEqual(frames.timing(frame: 2)?.start, 27_000)
+        XCTAssertEqual(frames.timing(frame: 2)?.middle, 32_000)
+        // Phase 1 ends at 5 + 3 × 10 + 2 × 1 = 37 s; phase 2 starts 20 s later.
+        XCTAssertEqual(frames.timing(frame: 4)?.start, 57_000)
+        XCTAssertEqual(frames.timing(frame: 3)?.start, 117_000)
+        XCTAssertNil(frames.gate(frame: 0))
+
+        // Without Time Slice Vector: by rank in the phase; an earlier phase without its frame count places nothing after it.
+        let ranked = try XCTUnwrap(DICOMNuclearMedicineFrames(dataSet: image(
+            type: "DYNAMIC", frames: 3, vectors: [(.phase, [1, 1, 2])]) { builder in
+            builder.sequence("PhaseInformationSequence", items: [
+                { item in builder.set("ActualFrameDuration", ["2000"], in: item) },
+                { item in builder.set("ActualFrameDuration", ["4000"], in: item) },
+            ])
+        }))
+        XCTAssertEqual(ranked.timing(frame: 1), .init(start: 2000, duration: 2000, acquired: 2000))
+        XCTAssertNil(ranked.timing(frame: 2))
+        // No time for a projection.
+        let tomo = try XCTUnwrap(DICOMNuclearMedicineFrames(dataSet: image(type: "TOMO", frames: 1, vectors: [(.angularView, [1])])))
+        XCTAssertNil(tomo.timing(frame: 0))
+    }
+
+    func testTheRRWindowAndTheTimeSlotsOfAGatedImage() throws {
+        let gated = image(type: "GATED", frames: 4, vectors: [(.energyWindow, [1, 1, 1, 1]), (.detector, [1, 1, 1, 1]),
+                                                              (.rrInterval, [1, 1, 1, 1]), (.timeSlot, [1, 2, 3, 4])]) { builder in
+            builder.sequence("GatedInformationSequence", items: [{ (interval: DataItem) in
+                builder.set("TriggerTime", ["0"], in: interval)
+                builder.sequence("DataInformationSequence", in: interval, items: [{ (data: DataItem) in
+                    builder.set("FrameTime", ["200"], in: data)
+                    builder.set("LowRRValue", ["700"], in: data)
+                    builder.set("HighRRValue", ["900"], in: data)
+                    builder.set("IntervalsAcquired", ["300"], in: data)
+                    builder.set("IntervalsRejected", ["7"], in: data)
+                    builder.set("BeatRejectionFlag", "Y", in: data)
+                    builder.set("SkipBeats", ["1"], in: data)
+                    builder.set("HeartRate", ["75"], in: data)
+                    builder.sequence("TimeSlotInformationSequence", in: data, items: [60_000.0, 60_000, 58_000, nil].map { time in
+                        { (slot: DataItem) in if let time { builder.set("TimeSlotTime", [String(time)], in: slot) } }
+                    })
+                }])
+            }])
+        }
+        let frames = try XCTUnwrap(DICOMNuclearMedicineFrames(dataSet: gated))
+        let gate = try XCTUnwrap(frames.gate(frame: 2))
+        XCTAssertEqual(gate.rrInterval, 1)
+        XCTAssertEqual(gate.timeSlot, 3)
+        XCTAssertEqual(gate.timeSlotTime, 58_000)
+        let data = try XCTUnwrap(gate.data)
+        XCTAssertEqual([data.lowRR, data.highRR], [700, 900])
+        XCTAssertEqual(data.intervalsRejected, 7)
+        XCTAssertEqual(data.beatRejection, "Y")
+        XCTAssertEqual(data.skipBeats, 1)
+        XCTAssertEqual(data.heartRate, 75)
+        XCTAssertEqual(frames.timing(frame: 2), .init(start: 400, duration: 200, acquired: 58_000))
+        // The last slot without its Time Slot Time: Frame Time × Intervals Acquired.
+        XCTAssertEqual(frames.timing(frame: 3), .init(start: 600, duration: 200, acquired: 60_000))
+    }
 }

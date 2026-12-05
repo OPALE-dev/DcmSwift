@@ -273,8 +273,14 @@ conformance without that evidence.
   angle of a projection follows Start
   Angle, Angular Step and Rotation Direction only, without Radial Position or
   Type of Detector Motion; the planes of reconstructed slices assume they
-  follow row × column from the first Detector Information Item. No
-  independent tool has been compared on vendor files.
+  follow row × column from the first Detector Information Item. The time of
+  a DYNAMIC frame (`timing(frame:)`) counts an absent Phase Delay or Pause
+  Between Frames as 0 and ignores Trigger Vector and its R-R windows of a
+  gated dynamic acquisition; a time slot starts (slot − 1) × Frame Time after
+  the trigger, whatever the Cardiac Framing Type (a backward-framed slot is
+  not placed from the next trigger). No independent tool has been compared
+  on vendor files: no public vendor NM file (DYNAMIC, GATED) was reachable
+  offline, the tests use synthetic images.
 - Frame on an axis (`DICOMAxisFrame`): geometry only. The two points and the
   reference direction are the caller's; no organ is found nor its axis fitted
   (no automatic reorientation of a heart), and the planes are sampled
