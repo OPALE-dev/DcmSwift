@@ -119,7 +119,11 @@ public struct DICOMColorPalette: Equatable, Sendable {
     /// mapped value of the descriptor first, as the renderer does for
     /// PALETTE COLOR; 16-bit entries keep their most significant byte.
     public init?(supplementalIn dataset: DataSet) throws {
-        let scope = DICOMAttributeScope(dataset: dataset)
+        try self.init(paletteIn: DICOMAttributeScope(dataset: dataset))
+    }
+
+    /// The Palette Color Lookup Table Macro (C.7-22a) of one level of a Data Set: the top level, or an Item.
+    init?(paletteIn scope: DICOMAttributeScope) throws {
         guard scope.element("RedPaletteColorLookupTableDescriptor") != nil else { return nil }
         let tables = try ["Red", "Green", "Blue"].map { color -> DICOMLookupTable in
             let name = "\(color)PaletteColorLookupTableDescriptor"
