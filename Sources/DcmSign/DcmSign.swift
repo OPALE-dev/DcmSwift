@@ -63,11 +63,15 @@ struct DcmSign: ParsableCommand {
                 failed = true
                 continue
             }
-            let results = DICOMSignatureVerification.verify(dataSet)
+            let results = DICOMSignatureVerification.verify(dataSet, evaluatesTrust: true)
             if results.isEmpty { print("\(path): no Digital Signature") }
             for result in results {
                 let location = result.path.isEmpty ? "top level" : result.path.joined(separator: " > ")
-                print("\(path): \(location) \(result.algorithm) \(result.status) [\(result.uid)] \(result.signer ?? "")")
+                let status = result.status == .invalid ? "invalid (\(result.problem?.description ?? ""))" : "\(result.status)"
+                print("\(path): \(location) \(result.algorithm) \(status) [\(result.uid)] \(result.signer ?? "")")
+                if case .untrusted(let reason)? = result.certificate?.trust {
+                    print("  certificate not trusted: \(reason)")
+                }
                 if result.status != .valid { failed = true }
             }
         }

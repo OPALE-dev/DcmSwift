@@ -3,6 +3,9 @@ import Foundation
 import SwiftASN1
 import X509
 import _CryptoExtras
+#if canImport(Security)
+import Security
+#endif
 
 /// MAC Algorithm (0400,0015) of the Digital Signatures Macro (PS3.3
 /// C.12.1.1.3, PS3.15 C.1).
@@ -317,105 +320,306 @@ enum DICOMSignatureStream {
     }
 }
 
-/// The verification of a Digital Signature.
+/// The verification of a Digital Signature (PS3.15 C.1, PS3.3 C.12.1.1.3).
 public struct DICOMSignatureVerification: Sendable {
     public enum Status: Equatable, Sendable {
         case valid
-        /// The MAC does not match: signed data changed, or the key is wrong.
+        /// The signature does not match: see ``problem`` for why.
         case invalid
         /// The signature cannot be checked, for the reason given.
         case unverifiable(String)
     }
 
+    /// Why a signature is not valid, or cannot be checked.
+    public enum Problem: Equatable, Sendable, CustomStringConvertible {
+        /// The Signature opens with the key of the Certificate of Signer, but
+        /// holds another MAC: signed data changed since it was signed.
+        case macMismatch
+        /// The Signature does not open with the key of the Certificate of
+        /// Signer: the Signature or the certificate was changed or replaced.
+        case signatureMismatch
+        /// Signed Data Elements are no longer in the data set, as 8
+        /// hexadecimal digits.
+        case missingElements([String])
+        /// No Signature (0400,0120).
+        case missingSignature
+        /// No MAC Parameters Sequence Item with the MAC ID of the signature.
+        case missingMACParameters
+        /// A MAC Algorithm (0400,0015) outside those of PS3.15 C.1.
+        case unsupportedAlgorithm(String)
+        /// A MAC Calculation Transfer Syntax that is not Explicit VR Little Endian.
+        case unsupportedTransferSyntax(String)
+        /// A Certificate Type other than X509_1993_SIG, or a certificate that
+        /// cannot be read.
+        case unsupportedCertificate(String)
+        /// A certificate that holds no RSA public key.
+        case unsupportedKey
+
+        /// Whether the signature is invalid, rather than unverifiable.
+        public var isInvalid: Bool {
+            switch self {
+            case .macMismatch, .signatureMismatch, .missingElements, .missingSignature: return true
+            default: return false
+            }
+        }
+
+        public var description: String {
+            switch self {
+            case .macMismatch: return "the MAC differs: signed data changed"
+            case .signatureMismatch: return "the Signature does not match the key of the Certificate of Signer"
+            case .missingElements(let tags): return "signed Data Elements are missing: \(tags.joined(separator: ", "))"
+            case .missingSignature: return "no Signature"
+            case .missingMACParameters: return "no MAC Parameters Sequence Item for this signature"
+            case .unsupportedAlgorithm(let name): return "MAC Algorithm \(name) is not supported"
+            case .unsupportedTransferSyntax: return "the MAC Calculation Transfer Syntax is not Explicit VR Little Endian"
+            case .unsupportedCertificate: return "no X509_1993_SIG Certificate of Signer"
+            case .unsupportedKey: return "the Certificate of Signer holds no RSA key"
+            }
+        }
+    }
+
+    /// The Digital Signature profiles of PS3.15 Annex C whose requirements
+    /// the signature meets, as far as the data set shows them.
+    public enum Profile: String, CaseIterable, Sendable {
+        /// RSA with an X.509 certificate and a MAC Algorithm of C.1.
+        case baseRSA = "Base RSA"
+        /// Base RSA, at the top level, every Data Element that may be
+        /// signed covered (C.2, C.3): the profiles differ by who signs.
+        case creatorRSA = "Creator RSA"
+        case authorizationRSA = "Authorization RSA"
+    }
+
+    /// The Certificate of Signer (0400,0115), and what can be said of it.
+    public struct SignerCertificate: Equatable, Sendable {
+        public enum Trust: Equatable, Sendable {
+            /// The system trusts the certificate (Security framework).
+            case trusted
+            /// The system does not trust it, for the reason given; a
+            /// self-signed certificate is not, unless a user trusts it.
+            case untrusted(String)
+            /// Not evaluated: not asked, or not on this platform.
+            case notEvaluated
+        }
+
+        public enum Validity: Equatable, Sendable {
+            case valid
+            case notYetValid
+            case expired
+        }
+
+        public let subject: String
+        public let issuer: String
+        /// The serial number, in hexadecimal.
+        public let serialNumber: String
+        public let notValidBefore: Date
+        public let notValidAfter: Date
+        /// Issued by its own subject, with a signature its own key verifies.
+        public let isSelfSigned: Bool
+        /// The size of the RSA modulus, in bits.
+        public let keySize: Int?
+        public let trust: Trust
+
+        /// Whether the certificate was valid at a date: at signing, or now.
+        public func validity(at date: Date) -> Validity {
+            if date < notValidBefore { return .notYetValid }
+            if date > notValidAfter { return .expired }
+            return .valid
+        }
+    }
+
     /// The tags from the top level to the Sequence Item that holds the
     /// signature; empty for the top level.
     public let path: [String]
+    /// The index of the Item in each Sequence of ``path``.
+    public let itemIndexes: [Int]
     public let uid: String
+    /// MAC ID Number (0400,0005).
+    public let macID: UInt16?
     public let algorithm: String
+    /// MAC Calculation Transfer Syntax UID (0400,0010).
+    public let macTransferSyntax: String?
     public let status: Status
+    /// Why the signature is not valid, when it is not.
+    public let problem: Problem?
     /// The subject of the Certificate of Signer.
     public let signer: String?
+    /// Digital Signature DateTime (0400,0105), as written.
     public let dateTime: String?
+    /// Digital Signature DateTime, read; in UTC without an offset.
+    public let date: Date?
+    /// Certificate Type (0400,0110).
+    public let certificateType: String?
+    public let certificate: SignerCertificate?
+    /// Certified Timestamp Type (0400,0305); the timestamp is not checked.
+    public let certifiedTimestampType: String?
+    /// Whether a Certified Timestamp (0400,0310) is present.
+    public let hasCertifiedTimestamp: Bool
+    /// Digital Signature Purpose Code Sequence (0400,0401).
+    public let purpose: DICOMCode?
+    public let profiles: [Profile]
     /// The signed Data Elements, as 8 hexadecimal digits.
     public let signedTags: [String]
 
-    /// Verifies every Digital Signature of a data set, in Sequence Items
-    /// too. The certificates are not checked against trusted authorities.
-    public static func verify(_ dataSet: DataSet) -> [DICOMSignatureVerification] {
-        verify(dataSet.datasetElements, path: [])
+    /// Whether a data set holds a Digital Signatures Sequence, in Sequence
+    /// Items too.
+    public static func hasSignatures(_ dataSet: DataSet) -> Bool {
+        hasSignatures(dataSet.datasetElements)
     }
 
-    static func verify(_ elements: [DataElement], path: [String]) -> [DICOMSignatureVerification] {
+    private static func hasSignatures(_ elements: [DataElement]) -> Bool {
+        elements.contains { element in
+            if element.tagCode().uppercased() == DICOMSignatureStream.signaturesTag {
+                return !((element as? DataSequence)?.items.isEmpty ?? true)
+            }
+            guard let sequence = element as? DataSequence, !(element is PixelSequence) else { return false }
+            return sequence.items.contains { hasSignatures($0.elements) }
+        }
+    }
+
+    /// Verifies every Digital Signature of a data set, in Sequence Items
+    /// too.
+    ///
+    /// - Parameters:
+    ///   - dataSet: the data set whose signatures are verified.
+    ///   - evaluatesTrust: whether the Certificates of Signer are evaluated
+    ///     against the trust settings of the system, where the Security
+    ///     framework exists; an untrusted certificate does not make a
+    ///     signature invalid.
+    public static func verify(_ dataSet: DataSet, evaluatesTrust: Bool = false) -> [DICOMSignatureVerification] {
+        verify(dataSet.datasetElements, path: [], itemIndexes: [], evaluatesTrust: evaluatesTrust)
+    }
+
+    static func verify(_ elements: [DataElement], path: [String], itemIndexes: [Int],
+                       evaluatesTrust: Bool) -> [DICOMSignatureVerification] {
         var results: [DICOMSignatureVerification] = []
         let ordered = elements.sorted { $0.tagCode() < $1.tagCode() }
         let parameters = (ordered.first { $0.tagCode().uppercased() == DICOMSignatureStream.macParametersTag } as? DataSequence)?
             .items ?? []
         let signatures = (ordered.first { $0.tagCode().uppercased() == DICOMSignatureStream.signaturesTag } as? DataSequence)?
             .items ?? []
+        let context = Context(elements: ordered, parameters: parameters, path: path, itemIndexes: itemIndexes,
+                              evaluatesTrust: evaluatesTrust)
         for signature in signatures {
-            results.append(verify(signature, parameters: parameters, elements: ordered, path: path))
+            results.append(verify(signature, context))
         }
         // Signatures of Sequence Items.
         for element in ordered {
             guard let sequence = element as? DataSequence, !(element is PixelSequence),
                   ![DICOMSignatureStream.macParametersTag, DICOMSignatureStream.signaturesTag]
                     .contains(element.tagCode().uppercased()) else { continue }
-            for item in sequence.items {
-                results += verify(item.elements, path: path + [element.tagCode().uppercased()])
+            for (index, item) in sequence.items.enumerated() {
+                results += verify(item.elements, path: path + [element.tagCode().uppercased()],
+                                  itemIndexes: itemIndexes + [index], evaluatesTrust: evaluatesTrust)
             }
         }
         return results
     }
 
-    private static func verify(_ signature: DataItem, parameters: [DataItem], elements: [DataElement],
-                               path: [String]) -> DICOMSignatureVerification {
-        func value(_ item: DataItem, _ tag: String) -> DataElement? {
-            item.elements.first { $0.tagCode().uppercased() == tag }
+    private struct Context {
+        let elements: [DataElement]
+        let parameters: [DataItem]
+        let path: [String]
+        let itemIndexes: [Int]
+        let evaluatesTrust: Bool
+    }
+
+    /// What is read of a signature as it goes, for its result.
+    private struct Reading {
+        var uid = ""
+        var macID: UInt16?
+        var algorithm = ""
+        var macTransferSyntax: String?
+        var signer: String?
+        var dateTime: String?
+        var certificateType: String?
+        var certificate: SignerCertificate?
+        var certifiedTimestampType: String?
+        var hasCertifiedTimestamp = false
+        var purpose: DICOMCode?
+        var profiles: [Profile] = []
+        var tags: [String] = []
+    }
+
+    private static func value(_ item: DataItem, _ tag: String) -> DataElement? {
+        item.elements.first { $0.tagCode().uppercased() == tag }
+    }
+
+    private static func verify(_ signature: DataItem, _ context: Context) -> DICOMSignatureVerification {
+        var reading = Reading()
+        reading.uid = value(signature, "04000100")?.textValues?.first ?? ""
+        reading.macID = value(signature, "04000005")?.uint16Values?.first
+        reading.dateTime = value(signature, "04000105")?.textValues?.first
+        reading.certificateType = value(signature, "04000110")?.textValues?.first
+        reading.certifiedTimestampType = value(signature, "04000305")?.textValues?.first
+        reading.hasCertifiedTimestamp = !(value(signature, "04000310")?.data?.isEmpty ?? true)
+        if let item = (value(signature, "04000401") as? DataSequence)?.items.first {
+            reading.purpose = DICOMCode(item: item)
         }
-        let uid = value(signature, "04000100")?.textValues?.first ?? ""
-        let dateTime = value(signature, "04000105")?.textValues?.first
-        func result(_ status: Status, algorithm: String = "", signer: String? = nil,
-                    tags: [String] = []) -> DICOMSignatureVerification {
-            DICOMSignatureVerification(path: path, uid: uid, algorithm: algorithm, status: status, signer: signer,
-                                       dateTime: dateTime, signedTags: tags)
+        let date = reading.dateTime.flatMap(Self.date(fromDateTime:))
+        func result(_ problem: Problem?) -> DICOMSignatureVerification {
+            let status: Status
+            switch problem {
+            case nil: status = .valid
+            case let problem? where problem.isInvalid: status = .invalid
+            case let problem?: status = .unverifiable(problem.description)
+            }
+            return DICOMSignatureVerification(
+                path: context.path, itemIndexes: context.itemIndexes, uid: reading.uid, macID: reading.macID,
+                algorithm: reading.algorithm, macTransferSyntax: reading.macTransferSyntax, status: status,
+                problem: problem, signer: reading.signer, dateTime: reading.dateTime, date: date,
+                certificateType: reading.certificateType, certificate: reading.certificate,
+                certifiedTimestampType: reading.certifiedTimestampType, hasCertifiedTimestamp: reading.hasCertifiedTimestamp,
+                purpose: reading.purpose, profiles: reading.profiles, signedTags: reading.tags)
         }
-        guard let macID = value(signature, "04000005")?.uint16Values?.first,
-              let macItem = parameters.first(where: { value($0, "04000005")?.uint16Values?.first == macID }) else {
-            return result(.unverifiable("no MAC Parameters Sequence Item for this signature"))
+        guard let macID = reading.macID,
+              let macItem = context.parameters.first(where: { value($0, "04000005")?.uint16Values?.first == macID }) else {
+            return result(.missingMACParameters)
         }
-        let algorithmName = value(macItem, "04000015")?.textValues?.first ?? ""
-        let tags = (value(macItem, "04000020")?.attributeTagValues ?? []).map { ($0.group + $0.element).uppercased() }
-        guard let algorithm = DICOMMACAlgorithm(rawValue: algorithmName) else {
-            return result(.unverifiable("MAC Algorithm \(algorithmName) is not supported"), algorithm: algorithmName, tags: tags)
+        reading.algorithm = value(macItem, "04000015")?.textValues?.first ?? ""
+        reading.tags = (value(macItem, "04000020")?.attributeTagValues ?? []).map { ($0.group + $0.element).uppercased() }
+        reading.macTransferSyntax = value(macItem, "04000010")?.textValues?.first
+        // The certificate is read first: it is shown whatever the MAC.
+        var publicKey: _RSA.Signing.PublicKey?
+        if reading.certificateType == "X509_1993_SIG", let bytes = value(signature, "04000115")?.data,
+           let certificate = try? Certificate(derEncoded: [UInt8](bytes)) {
+            reading.signer = String(describing: certificate.subject)
+            publicKey = _RSA.Signing.PublicKey(certificate.publicKey)
+            reading.certificate = summary(of: certificate, der: [UInt8](bytes), key: publicKey,
+                                          evaluatesTrust: context.evaluatesTrust)
+        }
+        guard let algorithm = DICOMMACAlgorithm(rawValue: reading.algorithm) else {
+            return result(.unsupportedAlgorithm(reading.algorithm))
         }
         // PS3.3 C.12.1.1.3: Explicit VR Little Endian Transfer Syntaxes,
         // those of encapsulated Pixel Data included.
-        guard let syntax = value(macItem, "04000010")?.textValues?.first.flatMap(TransferSyntax.init),
+        guard let syntax = reading.macTransferSyntax.flatMap(TransferSyntax.init),
               syntax.vrMethod == .Explicit, syntax.byteOrder == .LittleEndian else {
-            return result(.unverifiable("the MAC Calculation Transfer Syntax is not Explicit VR Little Endian"),
-                          algorithm: algorithmName, tags: tags)
+            return result(.unsupportedTransferSyntax(reading.macTransferSyntax ?? ""))
         }
-        guard value(signature, "04000110")?.textValues?.first == "X509_1993_SIG",
-              let certificateBytes = value(signature, "04000115")?.data,
-              let certificate = try? Certificate(derEncoded: [UInt8](certificateBytes)) else {
-            return result(.unverifiable("no X509_1993_SIG Certificate of Signer"), algorithm: algorithmName, tags: tags)
+        guard reading.certificate != nil else {
+            return result(.unsupportedCertificate(reading.certificateType ?? ""))
         }
-        let signer = String(describing: certificate.subject)
-        guard let publicKey = _RSA.Signing.PublicKey(certificate.publicKey),
-              let (modulus, exponent) = rsaComponents(Array(publicKey.pkcs1DERRepresentation)),
+        guard let publicKey, let (modulus, exponent) = rsaComponents(Array(publicKey.pkcs1DERRepresentation)),
               let operation = RSAPublicOperation(modulus: modulus, exponent: exponent) else {
-            return result(.unverifiable("the Certificate of Signer holds no RSA key"), algorithm: algorithmName,
-                          signer: signer, tags: tags)
+            return result(.unsupportedKey)
         }
-        let wanted = Set(tags)
-        let signed = elements.filter { wanted.contains($0.tagCode().uppercased()) }
+        reading.profiles = [.baseRSA]
+        let wanted = Set(reading.tags)
+        let signed = context.elements.filter { wanted.contains($0.tagCode().uppercased()) }
+        let present = Set(signed.map { $0.tagCode().uppercased() })
+        // Creator and Authorization RSA sign every Data Element that may be
+        // signed, at the top level (PS3.15 C.2, C.3).
+        if context.path.isEmpty, context.elements.filter(DICOMSignatureStream.isSignable)
+            .allSatisfy({ wanted.contains($0.tagCode().uppercased()) }) {
+            reading.profiles += [.creatorRSA, .authorizationRSA]
+        }
         guard signed.count == wanted.count else {
-            return result(.invalid, algorithm: algorithmName, signer: signer, tags: tags)
+            return result(.missingElements(reading.tags.filter { !present.contains($0) }))
+        }
+        guard let signatureValue = value(signature, "04000120")?.data, !signatureValue.isEmpty else {
+            return result(.missingSignature)
         }
         let stream = DICOMSignatureStream.bytes(signed: signed, signatureItem: signature)
-        guard let signatureValue = value(signature, "04000120")?.data else {
-            return result(.invalid, algorithm: algorithmName, signer: signer, tags: tags)
-        }
         // SHA-1 and SHA-2 with swift-crypto; RIPEMD-160 and MD5, which it
         // lacks, with the public operation below.
         let rsaSignature = _RSA.Signing.RSASignature(rawRepresentation: signatureValue)
@@ -427,22 +631,105 @@ public struct DICOMSignatureVerification: Sendable {
         case .sha512: native = publicKey.isValidSignature(rsaSignature, for: SHA512.hash(data: stream), padding: .insecurePKCS1v1_5)
         case .md5, .ripemd160: native = nil
         }
-        if let native { return result(native ? .valid : .invalid, algorithm: algorithmName, signer: signer, tags: tags) }
+        if native == true { return result(nil) }
+        // Opened with the key, the signature holds the MAC it was made of:
+        // another one means the data changed, none a mismatched key.
         let digest = algorithm.hash(stream)
-        guard let decrypted = operation.apply([UInt8](signatureValue)) else {
-            return result(.invalid, algorithm: algorithmName, signer: signer, tags: tags)
+        guard let decrypted = operation.apply([UInt8](signatureValue)),
+              let signedDigest = Self.digest(in: decrypted, algorithm: algorithm) else {
+            return result(.signatureMismatch)
         }
-        // EMSA-PKCS1-v1_5: 00 01 FF..FF 00 DigestInfo (RFC 8017 9.2); some
-        // older signers leave out the NULL parameters of the algorithm.
-        let infos = [algorithm.digestInfoPrefix + digest, Self.withoutNullParameters(algorithm.digestInfoPrefix) + digest]
-        let valid = infos.contains { info in
-            guard decrypted.count >= info.count + 11 else { return false }
-            let padding = decrypted.count - info.count - 3
-            return Array(decrypted.prefix(2)) == [0x00, 0x01]
-                && decrypted[2..<(2 + padding)].allSatisfy { $0 == 0xFF }
-                && decrypted[2 + padding] == 0x00 && Array(decrypted.suffix(info.count)) == info
+        guard signedDigest == digest else { return result(.macMismatch) }
+        return result(native == nil ? nil : .signatureMismatch)
+    }
+
+    /// The digest an EMSA-PKCS1-v1_5 encoding holds: 00 01 FF..FF 00
+    /// DigestInfo (RFC 8017 9.2); some older signers leave out the NULL
+    /// parameters of the algorithm.
+    static func digest(in decrypted: [UInt8], algorithm: DICOMMACAlgorithm) -> [UInt8]? {
+        let size = algorithm.hash(Data()).count
+        for prefix in [algorithm.digestInfoPrefix, withoutNullParameters(algorithm.digestInfoPrefix)] {
+            let count = prefix.count + size
+            guard decrypted.count >= count + 11 else { continue }
+            let padding = decrypted.count - count - 3
+            guard Array(decrypted.prefix(2)) == [0x00, 0x01], decrypted[2..<(2 + padding)].allSatisfy({ $0 == 0xFF }),
+                  decrypted[2 + padding] == 0x00,
+                  Array(decrypted[(3 + padding)..<(3 + padding + prefix.count)]) == prefix else { continue }
+            return Array(decrypted.suffix(size))
         }
-        return result(valid ? .valid : .invalid, algorithm: algorithmName, signer: signer, tags: tags)
+        return nil
+    }
+
+    /// What is shown of a Certificate of Signer.
+    private static func summary(of certificate: Certificate, der: [UInt8], key: _RSA.Signing.PublicKey?,
+                                evaluatesTrust: Bool) -> SignerCertificate {
+        let selfSigned = certificate.issuer == certificate.subject
+            && certificate.publicKey.isValidSignature(certificate.signature, for: certificate)
+        let keySize = key.flatMap { rsaComponents(Array($0.pkcs1DERRepresentation)) }.map { modulus, _ in
+            (modulus.drop { $0 == 0 }.count) * 8
+        }
+        let serial = certificate.serialNumber.bytes.map { String(format: "%02X", $0) }.joined()
+        var trust = SignerCertificate.Trust.notEvaluated
+        if evaluatesTrust { trust = evaluateTrust(der, selfSigned: selfSigned) }
+        return SignerCertificate(subject: String(describing: certificate.subject),
+                                 issuer: String(describing: certificate.issuer), serialNumber: serial,
+                                 notValidBefore: certificate.notValidBefore, notValidAfter: certificate.notValidAfter,
+                                 isSelfSigned: selfSigned, keySize: keySize, trust: trust)
+    }
+
+    /// The certificate evaluated against the trust settings of the system,
+    /// without fetching anything from the network.
+    private static func evaluateTrust(_ der: [UInt8], selfSigned: Bool) -> SignerCertificate.Trust {
+        #if canImport(Security)
+        guard let certificate = SecCertificateCreateWithData(nil, Data(der) as CFData) else {
+            return .untrusted("the Security framework cannot read the certificate")
+        }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(certificate, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
+              let trust else { return .notEvaluated }
+        SecTrustSetNetworkFetchAllowed(trust, false)
+        var error: CFError?
+        if SecTrustEvaluateWithError(trust, &error) { return .trusted }
+        if selfSigned { return .untrusted("self-signed, not trusted by the system") }
+        return .untrusted(error.map { CFErrorCopyDescription($0) as String } ?? "not trusted by the system")
+        #else
+        return .notEvaluated
+        #endif
+    }
+
+    /// A DT value (PS3.5 6.2): YYYY[MM[DD[HH[MM[SS[.F{1-6}]]]]]][&ZZXX];
+    /// in UTC without an offset.
+    static func date(fromDateTime text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        var body = Substring(trimmed)
+        var offset = 0
+        if let sign = body.lastIndex(where: { $0 == "+" || $0 == "-" }), body.distance(from: sign, to: body.endIndex) == 5,
+           let hours = Int(body[body.index(after: sign)...].prefix(2)), let minutes = Int(body.suffix(2)) {
+            offset = (hours * 3600 + minutes * 60) * (body[sign] == "-" ? -1 : 1)
+            body = body[..<sign]
+        }
+        let parts = body.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let digits = parts[0]
+        guard digits.count >= 4, digits.count % 2 == 0, digits.allSatisfy(\.isASCII), Int(digits) != nil else { return nil }
+        func field(_ start: Int, _ fallback: Int) -> Int {
+            guard digits.count >= start + 2 else { return fallback }
+            let from = digits.index(digits.startIndex, offsetBy: start)
+            return Int(digits[from..<digits.index(from, offsetBy: 2)]) ?? fallback
+        }
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.timeZone = TimeZone(secondsFromGMT: offset)
+        components.year = Int(digits.prefix(4))
+        components.month = field(4, 1)
+        components.day = field(6, 1)
+        components.hour = field(8, 0)
+        components.minute = field(10, 0)
+        components.second = field(12, 0)
+        if parts.count == 2, let fraction = Double("0." + parts[1]) {
+            components.nanosecond = Int(fraction * 1_000_000_000)
+        }
+        guard components.isValidDate, let date = components.date else { return nil }
+        return date
     }
 
     /// The DigestInfo prefix without the NULL parameters (05 00).
