@@ -230,6 +230,15 @@ dicom-validator check a Segmentation DcmSeg makes (`pip install highdicom`):
 python3 Scripts/crosscheck/seg_highdicom.py .build/debug /path/to/standard /path/to/ct-series
 ```
 
+`Scripts/crosscheck/seg_made_highdicom.py` runs the round-trip tests of the
+FRACTIONAL and LABELMAP Segmentations and the Parametric Maps DcmSwift makes,
+which write them to `DCMSWIFT_SEG_EXPORT`, and has highdicom read them and
+check their values (after `swift build --build-tests`):
+
+```sh
+python3 Scripts/crosscheck/seg_made_highdicom.py
+```
+
 ## Structured Reports
 
 `Scripts/crosscheck/sr_highdicom.py` has highdicom, dicom-validator, and

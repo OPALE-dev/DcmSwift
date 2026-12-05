@@ -270,4 +270,182 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         XCTAssertEqual(try map.values(frame: 1).first, 7)
         XCTAssertEqual(try map.values(frame: 1).last ?? 0, 0.502, accuracy: 1e-6)
     }
+
+    // MARK: Making FRACTIONAL and LABELMAP Segmentations and Parametric Maps (#393)
+
+    private static let tissue = DICOMCode("85756007", scheme: "SCT", meaning: "Tissue")
+
+    /// Written to a file and read again, as a receiver would; also kept in
+    /// DCMSWIFT_SEG_EXPORT when it is set, for Scripts/crosscheck/seg_made_highdicom.py.
+    private func writtenAndRead(_ dataSet: DataSet, name: String) throws -> DataSet {
+        dataSet.transferSyntax = TransferSyntax(TransferSyntax.explicitVRLittleEndian)
+        dataSet.hasPreamble = true
+        let folder = ProcessInfo.processInfo.environment["DCMSWIFT_SEG_EXPORT"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("dcmswift-made-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name + ".dcm")
+        XCTAssertTrue(try DicomOutputStream(url: url).write(dataset: dataSet))
+        let read = try XCTUnwrap(DicomFile(forPath: url.path)?.dataset)
+        if ProcessInfo.processInfo.environment["DCMSWIFT_SEG_EXPORT"] == nil { try? FileManager.default.removeItem(at: folder) }
+        return read
+    }
+
+    private func assertConforms(_ dataSet: DataSet, file: StaticString = #filePath, line: UInt = #line) {
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"), file: file, line: line)
+    }
+
+    func testFractionalRoundTrip() throws {
+        let images = sources(3)
+        let ramp: [Float] = (0..<9).map { Float($0) / 8 }
+        let half = [Float](repeating: 0.5, count: 9)
+        let made = try DICOMSegmentation.fractional(
+            sources: images,
+            segments: [.init(label: "ramp", category: Self.tissue, type: DICOMCode("10200004", scheme: "SCT", meaning: "Liver"),
+                             algorithmType: "AUTOMATIC", algorithmName: "Ramp"),
+                       .init(label: "half", category: Self.tissue, type: DICOMCode("64033007", scheme: "SCT", meaning: "Kidney"))],
+            values: [[ramp, nil, ramp], [nil, half, nil]], fractionalType: .occupancy, maximumFractionalValue: 200)
+        assertConforms(made)
+        let dataSet = try writtenAndRead(made, name: "fractional")
+        assertConforms(dataSet)
+        let segmentation = try XCTUnwrap(DICOMSegmentation(dataSet: dataSet))
+        XCTAssertEqual(segmentation.type, .fractional)
+        XCTAssertEqual(segmentation.fractionalType, "OCCUPANCY")
+        XCTAssertEqual(segmentation.maximumFractionalValue, 200)
+        XCTAssertEqual(segmentation.segments.first?.algorithmName, "Ramp")
+        XCTAssertEqual(segmentation.frames.map(\.segmentNumber), [1, 1, 2])
+        XCTAssertEqual(segmentation.frames.last?.position, [0, 0, 2])
+        XCTAssertEqual(try segmentation.mask(frame: 0), ramp.map { Int((Double($0) * 200).rounded()) })
+        XCTAssertEqual(try segmentation.mask(frame: 2), [Int](repeating: 100, count: 9))
+        XCTAssertEqual(dataSet.element(forTagName: "BitsAllocated")?.decodedNumbers.first, 8)
+
+        // What the IOD requires and is missing is refused, with its reason.
+        let liver = DICOMSegmentation.SegmentDescription(label: "x", category: Self.tissue, type: Self.tissue)
+        XCTAssertThrowsError(try DICOMSegmentation.fractional(sources: images, segments: [liver], values: [[[Float](repeating: 1.5, count: 9), nil, nil]]))
+        XCTAssertThrowsError(try DICOMSegmentation.fractional(sources: images, segments: [liver], values: [[half, nil, nil]],
+                                                               maximumFractionalValue: 256))
+        XCTAssertThrowsError(try DICOMSegmentation.fractional(
+            sources: images, segments: [.init(label: "x", category: Self.tissue, type: Self.tissue, algorithmType: "AUTOMATIC")],
+            values: [[half, nil, nil]])) { XCTAssertTrue(String(describing: $0).contains("Segment Algorithm Name")) }
+        XCTAssertThrowsError(try DICOMSegmentation.fractional(sources: images, segments: [liver], values: [[[0.5], nil, nil]]))
+    }
+
+    func testLabelMapRoundTrip() throws {
+        let images = sources(3)
+        let labels = [[0, 1, 0, 1, 1, 1, 0, 1, 0], [2, 0, 0, 0, 0, 0, 0, 0, 2], [0, 0, 0, 0, 0, 0, 0, 0, 0]]
+        let segments: [DICOMSegmentation.SegmentDescription] = [
+            .init(label: "cross", category: Self.tissue, type: DICOMCode("10200004", scheme: "SCT", meaning: "Liver"),
+                  displayColor: DICOMCIELab(red: 1, green: 0, blue: 0)),
+            .init(label: "corner", category: Self.tissue, type: DICOMCode("64033007", scheme: "SCT", meaning: "Kidney"),
+                  displayColor: DICOMCIELab(red: 0, green: 0, blue: 1))]
+        let made = try DICOMSegmentation.labelMap(sources: images, segments: segments, labels: labels)
+        assertConforms(made)
+        let dataSet = try writtenAndRead(made, name: "labelmap")
+        assertConforms(dataSet)
+        XCTAssertEqual(dataSet.string(forTag: "SOPClassUID"), DICOMSegmentation.labelMapSOPClassUID)
+        let segmentation = try XCTUnwrap(DICOMSegmentation(dataSet: dataSet))
+        XCTAssertEqual(segmentation.type, .labelMap)
+        XCTAssertEqual(segmentation.segments.map(\.label), ["cross", "corner"])
+        // One frame per source image, in its order, each with all its labels.
+        XCTAssertEqual(segmentation.frames.count, 3)
+        XCTAssertEqual(segmentation.frames.map(\.segmentNumber), [nil, nil, nil])
+        XCTAssertEqual(segmentation.frames.map { $0.sourceImages.first?.sopInstanceUID }, images.map { $0.string(forTag: "SOPInstanceUID") })
+        XCTAssertEqual(try (0..<3).map { try segmentation.mask(frame: $0) }, labels)
+        XCTAssertEqual(dataSet.string(forTag: "SegmentsOverlap"), "NO")
+
+        // Colored by a palette: entry 0 black, then each segment in its color.
+        let profile = Data((0..<128).map { UInt8($0) })
+        let colored = try DICOMSegmentation.labelMap(sources: images, segments: segments, labels: labels, palette: .init(iccProfile: profile))
+        assertConforms(colored)
+        let read = try writtenAndRead(colored, name: "labelmap-palette")
+        assertConforms(read)
+        XCTAssertEqual(read.string(forTag: "PhotometricInterpretation"), "PALETTE COLOR")
+        let palette = try XCTUnwrap(DICOMColorPalette(supplementalIn: read))
+        XCTAssertEqual(palette.red.prefix(3).map { Int($0) }, [0, 255, 0])
+        XCTAssertEqual(palette.blue.prefix(3).map { Int($0) }, [0, 0, 255])
+        XCTAssertEqual(try XCTUnwrap(DICOMSegmentation(dataSet: read)).mask(frame: 1), labels[1])
+
+        // More than 255 segments: on 16 bits.
+        let many = (1...300).map { DICOMSegmentation.SegmentDescription(label: "s\($0)", category: Self.tissue, type: Self.tissue) }
+        let wide = try DICOMSegmentation.labelMap(sources: images, segments: many,
+                                                  labels: [[0, 1, 2, 255, 256, 299, 300, 0, 0], labels[1], labels[2]])
+        assertConforms(wide)
+        let wideRead = try writtenAndRead(wide, name: "labelmap-16")
+        XCTAssertEqual(wideRead.element(forTagName: "BitsAllocated")?.decodedNumbers.first, 16)
+        XCTAssertEqual(try XCTUnwrap(DICOMSegmentation(dataSet: wideRead)).mask(frame: 0), [0, 1, 2, 255, 256, 299, 300, 0, 0])
+
+        XCTAssertThrowsError(try DICOMSegmentation.labelMap(sources: images, segments: segments, labels: [labels[0], labels[1], [3, 0, 0, 0, 0, 0, 0, 0, 0]]))
+        XCTAssertThrowsError(try DICOMSegmentation.labelMap(sources: images, segments: segments, labels: [labels[0]]))
+        XCTAssertThrowsError(try DICOMSegmentation.labelMap(
+            sources: images, segments: [.init(label: "x", category: Self.tissue, type: Self.tissue)], labels: labels.map { $0.map { min($0, 1) } },
+            palette: .init(iccProfile: profile))) { XCTAssertTrue(String(describing: $0).contains("display color")) }
+    }
+
+    /// PET-like sources of 3 × 3 pixels with a Modality.
+    private func petSources(_ count: Int) -> [DataSet] {
+        sources(count).map { source in
+            _ = source.set(value: "PT", forTagName: "Modality")
+            _ = source.set(value: "1.2.840.10008.5.1.4.1.1.128", forTagName: "SOPClassUID")
+            return source
+        }
+    }
+
+    func testParametricMapFloatRoundTrip() throws {
+        let images = petSources(3)
+        let values: [[Double]] = (0..<3).map { slice in (0..<9).map { Double(slice) * 10 + Double($0) * 0.25 - 1 } }
+        for (encoding, name) in [(DICOMParametricMap.Encoding.float, "map-float"), (.double, "map-double")] {
+            let made = try DICOMParametricMap.make(sources: images, values: values, quantity: .suvBodyWeight,
+                                                   derivation: DICOMCode("113053", scheme: "DCM", meaning: "Pixel by pixel multiplication"),
+                                                   encoding: encoding, contentLabel: "SUV", contentDescription: "SUVbw")
+            assertConforms(made)
+            let dataSet = try writtenAndRead(made, name: name)
+            assertConforms(dataSet)
+            let map = try XCTUnwrap(DICOMParametricMap(dataSet: dataSet))
+            XCTAssertEqual(map.frameCount, 3)
+            XCTAssertEqual(map.mapping(frame: 2)?.label, "SUVbw")
+            XCTAssertEqual(map.mapping(frame: 0)?.units?.value, "{SUVbw}g/ml")
+            for frame in 0..<3 {
+                XCTAssertEqual(try map.values(frame: frame), values[frame])
+            }
+            XCTAssertEqual(dataSet.string(forTag: "Modality"), "PT")
+            XCTAssertEqual(map.frameOfReferenceUID, "1.2.826.0.1.3680043.10.3")
+            let volume = try map.volume()
+            XCTAssertEqual(volume.depth, 3)
+            XCTAssertEqual(Double(volume.value(column: 2, row: 0, slice: 1)), values[1][2], accuracy: 1e-6)
+        }
+    }
+
+    func testParametricMapIntegerRoundTrip() throws {
+        let images = petSources(2)
+        let values: [[Double]] = [(0..<9).map { Double($0) * 0.5 }, (0..<9).map { 2 - Double($0) * 0.125 }]
+        let made = try DICOMParametricMap.make(
+            sources: images, values: values,
+            quantity: .init(label: "BQML", explanation: "Activity concentration", units: DICOMCode("Bq/mL", scheme: "UCUM", meaning: "Becquerels/milliliter")),
+            derivation: DICOMCode("113085", scheme: "DCM", meaning: "Spatial resampling"), encoding: .integer)
+        assertConforms(made)
+        let dataSet = try writtenAndRead(made, name: "map-integer")
+        assertConforms(dataSet)
+        XCTAssertNil(dataSet.element(forTagName: "FloatPixelData"))
+        let map = try XCTUnwrap(DICOMParametricMap(dataSet: dataSet))
+        let step = (4 - -0.0) / 65535
+        for frame in 0..<2 {
+            for (value, expected) in zip(try map.values(frame: frame), values[frame]) { XCTAssertEqual(value, expected, accuracy: step) }
+        }
+
+        // What the IOD requires and is missing is refused, with its reason.
+        let derivation = DICOMCode("113053", scheme: "DCM", meaning: "Pixel by pixel multiplication")
+        let unplaced = petSources(2)
+        _ = unplaced[1].remove(dataElement: try XCTUnwrap(unplaced[1].element(forTagName: "ImagePositionPatient")))
+        XCTAssertThrowsError(try DICOMParametricMap.make(sources: unplaced, values: values, quantity: .suvBodyWeight, derivation: derivation)) {
+            XCTAssertTrue(String(describing: $0).contains("ImagePositionPatient"))
+        }
+        let unreferenced = petSources(2)
+        _ = unreferenced[0].remove(dataElement: try XCTUnwrap(unreferenced[0].element(forTagName: "FrameOfReferenceUID")))
+        XCTAssertThrowsError(try DICOMParametricMap.make(sources: unreferenced, values: values, quantity: .suvBodyWeight, derivation: derivation)) {
+            XCTAssertTrue(String(describing: $0).contains("Frame of Reference"))
+        }
+        XCTAssertThrowsError(try DICOMParametricMap.make(sources: images, values: [values[0], [.nan] + values[1].dropFirst()],
+                                                         quantity: .suvBodyWeight, derivation: derivation))
+        XCTAssertThrowsError(try DICOMParametricMap.make(sources: images, values: [values[0]], quantity: .suvBodyWeight, derivation: derivation))
+    }
 }

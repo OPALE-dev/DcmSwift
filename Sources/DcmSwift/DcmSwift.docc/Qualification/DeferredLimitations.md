@@ -426,7 +426,7 @@ conformance without that evidence.
 - Semantic APIs read Structured Reports, waveforms, segmentations, parametric
   maps, encapsulated documents, hanging protocols, and radiotherapy objects, each checked
   against an independent tool; making them is limited to Structured Reports,
-  BINARY segmentations, hanging protocols, structured displays, encapsulated documents, and Secondary Capture and
+  segmentations (BINARY, FRACTIONAL, LABELMAP), parametric maps, hanging protocols, structured displays, encapsulated documents, and Secondary Capture and
   VL Photographic images from outside DICOM. Writing the others, and
   the object families not yet modelled, are Phases 6 to 8 of the
   implementation plan; the topics left out of scope are listed there.
