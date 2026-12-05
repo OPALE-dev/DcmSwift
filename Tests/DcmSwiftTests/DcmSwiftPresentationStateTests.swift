@@ -294,8 +294,9 @@ final class DcmSwiftPresentationStateTests: XCTestCase {
     }
 
     func testAnotherClassSaysItsOwnContentIsNotRead() throws {
-        // Advanced Blending Presentation State; XA/XRF Grayscale is read since #363.
-        let uid = "1.2.840.10008.5.1.4.1.1.11.8"
+        // Grayscale Planar MPR Volumetric Presentation State, read in full by DICOMVolumetricPresentationState (#331);
+        // XA/XRF Grayscale is read since #363, Advanced Blending since #332.
+        let uid = "1.2.840.10008.5.1.4.1.1.11.6"
         let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder(sopClass: uid).finish()))
         XCTAssertEqual(state.kind, .other)
         XCTAssertEqual(state.issues, [.otherSOPClass(uid)])
