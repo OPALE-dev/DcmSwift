@@ -42,12 +42,15 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
         units.flatMap { [0, 0, 0, 1] + $0 }
     }
 
-    /// An H.264 High profile SPS of 64 × 44 (48 cropped by 4 rows), 4 bits of picture order count.
-    private static func avcSequence() -> [UInt8] {
+    /// An H.264 SPS of 64 × 44 (48 cropped by 4 rows), 4 bits of picture order count, High profile at level 4.1 unless said.
+    private static func avcSequence(profile: Int = 100, level: Int = 41) -> [UInt8] {
         var bits = Bits()
-        bits.put(100, 8); bits.put(0, 8); bits.put(41, 8)
+        bits.put(profile, 8); bits.put(0, 8); bits.put(level, 8)
         bits.ue(0)
-        bits.ue(1); bits.ue(0); bits.ue(0); bits.put(0, 1); bits.put(0, 1)
+        // chroma_format_idc and what follows, in the High profiles only (H.264 7.3.2.1.1).
+        if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(profile) {
+            bits.ue(1); bits.ue(0); bits.ue(0); bits.put(0, 1); bits.put(0, 1)
+        }
         bits.ue(0)  // log2_max_frame_num_minus4
         bits.ue(0)  // pic_order_cnt_type
         bits.ue(0)  // log2_max_pic_order_cnt_lsb_minus4
@@ -227,7 +230,40 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
                                                                      chromaFormat: 1, bitDepth: 8))
         XCTAssertTrue(video.accessUnits.isEmpty)
         // Two Fragments without the fragmentable Transfer Syntax, RGB, and a size other than Rows and Columns.
-        XCTAssertEqual(video.deviations.count, 3, "\(video.deviations)")
+        XCTAssertEqual(video.deviations, [.fragments(2), .photometricInterpretation("RGB"),
+                                          .size(width: 720, height: 576, columns: 64, rows: 44)])
+        XCTAssertEqual(video.deviations[0].description,
+                       "2 Fragments under a Transfer Syntax that requires the stream in one (PS3.5 8.2)")
+
+        // Main Profile at High Level (0x44) under Main Level: beyond it; within Main Profile @ High Level.
+        var high = stream
+        high[17] = 0x4A
+        let beyond = try DICOMVideoStream(dataset: Self.dataSet("1.2.840.10008.1.2.4.100", fragments: [high], frames: 1))
+        XCTAssertEqual(beyond.parameters?.profile, 0x44)
+        XCTAssertTrue(beyond.deviations.contains(.profileOrLevel(stream: "profile_and_level_indication 0x44",
+                                                                 required: "Main Profile @ Main Level")), "\(beyond.deviations)")
+        let within = try DICOMVideoStream(dataset: Self.dataSet("1.2.840.10008.1.2.4.101", fragments: [high], frames: 1))
+        XCTAssertFalse(within.deviations.contains { if case .profileOrLevel = $0 { true } else { false } }, "\(within.deviations)")
+    }
+
+    func testH264ProfileAndLevelAgainstTheTransferSyntax() throws {
+        func video(_ syntax: String, profile: Int, level: Int, frames: Int = 1) throws -> DICOMVideoStream {
+            let stream = Self.annexB([Self.avcSequence(profile: profile, level: level), Self.avcPicture(),
+                                      Self.avcSlice(idr: true, reference: true, frameNum: 0, lsb: 0)])
+            return try DICOMVideoStream(dataset: Self.dataSet(syntax, fragments: [stream], frames: frames))
+        }
+        // Main profile is decoded by a High profile decoder; level 4.2 is beyond 4.1, within 4.2.
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.102", profile: 77, level: 40).deviations, [])
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.102", profile: 100, level: 42).deviations,
+                       [.profileOrLevel(stream: "profile_idc 100, level_idc 42", required: "High Profile at Level 4.1")])
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.104", profile: 100, level: 42).deviations, [])
+        // High 4:4:4 Predictive is beyond High; Stereo High only under its own Transfer Syntax.
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.104.1", profile: 244, level: 40).deviations,
+                       [.profileOrLevel(stream: "profile_idc 244, level_idc 40", required: "High Profile at Level 4.2")])
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.106", profile: 128, level: 42).deviations, [])
+        // And a picture count other than Number of Frames, said with it.
+        XCTAssertEqual(try video("1.2.840.10008.1.2.4.102", profile: 100, level: 41, frames: 3).deviations,
+                       [.frameCount(pictures: 1, numberOfFrames: 3)])
     }
 
     func testANonVideoTransferSyntaxIsRefused() {

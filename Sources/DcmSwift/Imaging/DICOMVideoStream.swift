@@ -87,7 +87,91 @@ public struct DICOMVideoStream: Sendable {
     /// The first sequence parameters of the stream, when they can be read.
     public let parameters: Parameters?
     /// What does not hold together, said without refusing the stream.
-    public let deviations: [String]
+    public let deviations: [Deviation]
+
+    /// What does not hold together in a video, said without refusing it.
+    public enum Deviation: Sendable, Equatable, CustomStringConvertible {
+        /// Several Fragments under a Transfer Syntax that requires the stream in one (PS3.5 8.2).
+        case fragments(Int)
+        /// A Photometric Interpretation other than YBR_PARTIAL_420 (PS3.5 8.2.5 to 8.2.7).
+        case photometricInterpretation(String)
+        /// No picture found in an H.264 or HEVC stream.
+        case noPicture
+        /// A picture count other than Number of Frames.
+        case frameCount(pictures: Int, numberOfFrames: Int)
+        /// Pictures of another size than Columns and Rows.
+        case size(width: Int, height: Int, columns: Int, rows: Int)
+        /// A profile or level beyond those of the Transfer Syntax (PS3.5 8.2.5 to 8.2.7):
+        /// what the stream says, as its syntax elements, and what the Transfer Syntax requires.
+        case profileOrLevel(stream: String, required: String)
+
+        public var description: String {
+            switch self {
+            case .fragments(let count):
+                return "\(count) Fragments under a Transfer Syntax that requires the stream in one (PS3.5 8.2)"
+            case .photometricInterpretation(let value):
+                return "Photometric Interpretation \(value), YBR_PARTIAL_420 expected"
+            case .noPicture:
+                return "no picture found in the stream"
+            case .frameCount(let pictures, let frames):
+                return "\(pictures) pictures in the stream, Number of Frames \(frames)"
+            case .size(let width, let height, let columns, let rows):
+                return "pictures of \(width) × \(height), Columns \(columns) and Rows \(rows)"
+            case .profileOrLevel(let stream, let required):
+                return "\(stream) in the stream, the Transfer Syntax requires \(required) (PS3.5 8.2)"
+            }
+        }
+    }
+
+    /// What a video Transfer Syntax requires of its stream (PS3.5 8.2.5 to
+    /// 8.2.7): the profiles it accepts, and its level. A decoder of a profile
+    /// decodes those it contains: Constrained Baseline and Main under High,
+    /// Main under Main 10, Simple under Main for MPEG-2.
+    struct Requirement {
+        /// profile_idc (H.264), general_profile_idc (HEVC), the profile of the MPEG-2 indication.
+        let profiles: Set<Int>
+        /// The highest level_idc or general_level_idc; for MPEG-2, the lowest level code (4 High, 8 Main).
+        let level: Int
+        let name: String
+    }
+
+    static let requirements: [String: Requirement] = {
+        let mpeg2Main = Requirement(profiles: [4, 5], level: 8, name: "Main Profile @ Main Level")
+        let mpeg2High = Requirement(profiles: [4, 5], level: 4, name: "Main Profile @ High Level")
+        let high41 = Requirement(profiles: [66, 77, 100], level: 41, name: "High Profile at Level 4.1")
+        let high42 = Requirement(profiles: [66, 77, 100], level: 42, name: "High Profile at Level 4.2")
+        let stereo = Requirement(profiles: [66, 77, 100, 128], level: 42, name: "Stereo High Profile at Level 4.2")
+        var table: [String: Requirement] = [
+            "1.2.840.10008.1.2.4.107": Requirement(profiles: [1], level: 153, name: "Main Profile at Level 5.1"),
+            "1.2.840.10008.1.2.4.108": Requirement(profiles: [1, 2], level: 153, name: "Main 10 Profile at Level 5.1"),
+        ]
+        for (uid, requirement) in [("100", mpeg2Main), ("101", mpeg2High), ("102", high41), ("103", high41),
+                                   ("104", high42), ("105", high42), ("106", stereo)] {
+            table["1.2.840.10008.1.2.4.\(uid)"] = requirement
+            table["1.2.840.10008.1.2.4.\(uid).1"] = requirement
+        }
+        return table
+    }()
+
+    /// The profile or level of the stream beyond what its Transfer Syntax requires, nil within it or unknown.
+    static func profileDeviation(_ parameters: Parameters, codec: Codec, transferSyntax uid: String) -> Deviation? {
+        guard let requirement = requirements[uid] else { return nil }
+        switch codec {
+        case .mpeg2:
+            // No sequence extension: an MPEG-1 like stream, nothing said.
+            guard parameters.profile != 0 else { return nil }
+            let profile = (parameters.profile >> 4) & 0x07, level = parameters.profile & 0x0F
+            guard parameters.profile & 0x80 != 0 || !requirement.profiles.contains(profile) || level < requirement.level else { return nil }
+            return .profileOrLevel(stream: String(format: "profile_and_level_indication 0x%02X", parameters.profile),
+                                   required: requirement.name)
+        case .h264, .hevc:
+            guard let level = parameters.level else { return nil }
+            guard !requirement.profiles.contains(parameters.profile) || level > requirement.level else { return nil }
+            let prefix = codec == .hevc ? "general_" : ""
+            return .profileOrLevel(stream: "\(prefix)profile_idc \(parameters.profile), \(prefix)level_idc \(level)",
+                                   required: requirement.name)
+        }
+    }
 
     /// The frames a second, from ``frameTime``.
     public var framesPerSecond: Double? { frameTime.map { 1000 / $0 } }
@@ -115,12 +199,12 @@ public struct DICOMVideoStream: Sendable {
                 stream.append(try fragment.loadData())
             }
         }
-        var deviations: [String] = []
+        var deviations: [Deviation] = []
         if !syntax.isFragmentable, fragments.count > 1 {
-            deviations.append("\(fragments.count) Fragments under a Transfer Syntax that requires the stream in one (PS3.5 8.2)")
+            deviations.append(.fragments(fragments.count))
         }
         if description.photometricInterpretation != .ybrPartial420 {
-            deviations.append("Photometric Interpretation \(description.photometricInterpretation.rawValue), YBR_PARTIAL_420 expected")
+            deviations.append(.photometricInterpretation(description.photometricInterpretation.rawValue))
         }
 
         func number(_ name: String) -> Double? {
@@ -139,13 +223,16 @@ public struct DICOMVideoStream: Sendable {
             let parsed = Self.accessUnits(bytes, codec: syntax.codec)
             units = parsed.units
             parameters = parsed.parameters
-            if units.isEmpty { deviations.append("no picture found in the stream") }
+            if units.isEmpty { deviations.append(.noPicture) }
         }
         if !units.isEmpty, units.count != description.numberOfFrames {
-            deviations.append("\(units.count) pictures in the stream, Number of Frames \(description.numberOfFrames)")
+            deviations.append(.frameCount(pictures: units.count, numberOfFrames: description.numberOfFrames))
         }
         if let parameters, parameters.width != description.columns || parameters.height != description.rows {
-            deviations.append("pictures of \(parameters.width) × \(parameters.height), Columns \(description.columns) and Rows \(description.rows)")
+            deviations.append(.size(width: parameters.width, height: parameters.height, columns: description.columns, rows: description.rows))
+        }
+        if let parameters, let deviation = Self.profileDeviation(parameters, codec: syntax.codec, transferSyntax: uid) {
+            deviations.append(deviation)
         }
 
         self.transferSyntaxUID = uid
