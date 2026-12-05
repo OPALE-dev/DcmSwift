@@ -97,6 +97,19 @@ public struct DICOMStereometricRelationship: Sendable {
     /// What was left out or does not conform, and why.
     public let issues: [String]
 
+    /// A relationship made of its pairs, as a caller has them.
+    /// - Parameters:
+    ///   - pairs: the stereo pairs.
+    ///   - modality: Modality, SMR by default.
+    ///   - seriesDescription: Series Description.
+    ///   - issues: what does not conform.
+    public init(pairs: [Pair], modality: String? = "SMR", seriesDescription: String? = nil, issues: [String] = []) {
+        self.pairs = pairs
+        self.modality = modality
+        self.seriesDescription = seriesDescription
+        self.issues = issues
+    }
+
     /// A Stereometric Relationship; nil unless the Data Set is one, by its SOP Class.
     /// - Parameter dataSet: the Data Set of the object.
     public init?(dataSet: DataSet) {
