@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reading attributes of Items and data sets, for the RT objects.
-private struct RTAttributes {
+struct RTAttributes {
     let elements: [DataElement]
 
     init(_ elements: [DataElement]) { self.elements = elements }
@@ -616,6 +616,11 @@ public struct DICOMRTPlan: Sendable {
         public let controlPoints: [ControlPoint]
         /// Beam Meterset (300A,0086) of the first Fraction Group referencing it.
         public let meterset: Double?
+        /// Source-Axis Distance (300A,00B4), in millimeters.
+        public var sourceAxisDistance: Double? = nil
+        /// Patient Position (0018,5100) of the Patient Setup the beam references
+        /// (300C,006A), such as HFS.
+        public var patientPosition: String? = nil
     }
 
     public struct FractionGroup: Sendable {
@@ -635,27 +640,32 @@ public struct DICOMRTPlan: Sendable {
     public let prescriptionDose: Double?
     public let fractionGroups: [FractionGroup]
     public let beams: [Beam]
+    /// Frame of Reference UID (0020,0052), when the plan has the module.
+    public var frameOfReferenceUID: String? = nil
+    /// The RT Structure Set the plan is based on (Referenced Structure Set Sequence, 300C,0060).
+    public var referencedStructureSetUID: String? = nil
+    /// Brachy Treatment Type (300A,0202): the plan is a brachytherapy plan,
+    /// read by ``DICOMRTBrachyPlan``, when it is given.
+    public var brachyTreatmentType: String? = nil
+
+    /// The RT Plan Storage SOP Class.
+    public static let sopClassUID = "1.2.840.10008.5.1.4.1.1.481.5"
 
     public init?(dataSet: DataSet) {
         let root = RTAttributes(dataSet.datasetElements)
-        guard root.text("SOPClassUID") == "1.2.840.10008.5.1.4.1.1.481.5" else { return nil }
+        guard root.text("SOPClassUID") == Self.sopClassUID else { return nil }
         label = root.text("RTPlanLabel") ?? ""
         name = root.text("RTPlanName")
         date = root.text("RTPlanDate")
         geometry = root.text("RTPlanGeometry")
-        prescriptionDose = root.items("DoseReferenceSequence").compactMap { $0.number("TargetPrescriptionDose") }.max()
-        var metersets: [Int: Double] = [:]
-        fractionGroups = root.items("FractionGroupSequence").map { group in
-            let references = group.items("ReferencedBeamSequence")
-            for reference in references {
-                if let beam = reference.integer("ReferencedBeamNumber"), metersets[beam] == nil {
-                    metersets[beam] = reference.number("BeamMeterset")
-                }
-            }
-            return FractionGroup(number: group.integer("FractionGroupNumber") ?? 0,
-                                 fractionsPlanned: group.integer("NumberOfFractionsPlanned"),
-                                 beamNumbers: references.compactMap { $0.integer("ReferencedBeamNumber") })
-        }
+        frameOfReferenceUID = root.text("FrameOfReferenceUID")
+        referencedStructureSetUID = root.items("ReferencedStructureSetSequence").first?.text("ReferencedSOPInstanceUID")
+        brachyTreatmentType = root.text("BrachyTreatmentType")
+        prescriptionDose = Self.prescription(root)
+        let read = Self.fractionGroups(root)
+        fractionGroups = read.groups
+        let metersets = read.metersets
+        let positions = Self.patientPositions(root)
         beams = root.items("BeamSequence").compactMap { beam in
             guard let number = beam.integer("BeamNumber") else { return nil }
             // Control points inherit unchanged values from the previous one.
@@ -675,7 +685,42 @@ public struct DICOMRTPlan: Sendable {
             return Beam(number: number, name: beam.text("BeamName"), type: beam.text("BeamType"),
                         radiationType: beam.text("RadiationType"), treatmentMachine: beam.text("TreatmentMachineName"),
                         finalCumulativeMetersetWeight: beam.number("FinalCumulativeMetersetWeight"),
-                        controlPoints: points, meterset: metersets[number])
+                        controlPoints: points, meterset: metersets[number],
+                        sourceAxisDistance: beam.number("SourceAxisDistance"),
+                        patientPosition: beam.integer("ReferencedPatientSetupNumber").flatMap { positions[$0] })
         }
+    }
+
+    /// The highest Target Prescription Dose of the Dose Reference Sequence.
+    static func prescription(_ root: RTAttributes) -> Double? {
+        root.items("DoseReferenceSequence").compactMap { $0.number("TargetPrescriptionDose") }.max()
+    }
+
+    /// The Fraction Groups, and the Beam Meterset of each beam in the first group that references it.
+    static func fractionGroups(_ root: RTAttributes) -> (groups: [FractionGroup], metersets: [Int: Double]) {
+        var metersets: [Int: Double] = [:]
+        let groups = root.items("FractionGroupSequence").map { group in
+            let references = group.items("ReferencedBeamSequence")
+            for reference in references {
+                if let beam = reference.integer("ReferencedBeamNumber"), metersets[beam] == nil {
+                    metersets[beam] = reference.number("BeamMeterset")
+                }
+            }
+            return FractionGroup(number: group.integer("FractionGroupNumber") ?? 0,
+                                 fractionsPlanned: group.integer("NumberOfFractionsPlanned"),
+                                 beamNumbers: references.compactMap { $0.integer("ReferencedBeamNumber") })
+        }
+        return (groups, metersets)
+    }
+
+    /// The Patient Position of each Patient Setup, by its number (PS3.3 C.8.8.12).
+    static func patientPositions(_ root: RTAttributes) -> [Int: String] {
+        var positions: [Int: String] = [:]
+        for setup in root.items("PatientSetupSequence") {
+            if let number = setup.integer("PatientSetupNumber"), let position = setup.text("PatientPosition") {
+                positions[number] = position
+            }
+        }
+        return positions
     }
 }

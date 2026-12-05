@@ -207,13 +207,16 @@ for annotation in DICOMWaveformAnnotation.annotations(in: dataSet) {
 
 ## Radiotherapy
 
-``DICOMRTStructureSet``, ``DICOMRTDose``, and ``DICOMRTPlan`` read RT objects:
+``DICOMRTStructureSet``, ``DICOMRTDose``, ``DICOMRTPlan``, ``DICOMRTIonPlan``, ``DICOMRTBrachyPlan``, and ``DICOMRTBeamsTreatmentRecord`` read RT objects:
 
 ```swift
 let rois = DICOMRTStructureSet(dataSet: dataSet)?.rois          // names, colors, contours
 let volume = rois?.first?.volume                                 // cm³, as dicompyler-core
 let dose = try DICOMRTDose(dataSet: dataSet)?.dose(frame: 0)     // Gy, row by row
 let beams = DICOMRTPlan(dataSet: dataSet)?.beams                // control points, metersets
+let layers = DICOMRTIonPlan(dataSet: dataSet)?.beams.first?.energyLayers // energies, scan spots
+let dwells = DICOMRTBrachyPlan(dataSet: dataSet)?.channels.first?.dwellPositions // positions, seconds
+let record = DICOMRTBeamsTreatmentRecord(dataSet: dataSet)?.beams // delivered and specified metersets
 ```
 
 ## Segmentations and Parametric Maps
