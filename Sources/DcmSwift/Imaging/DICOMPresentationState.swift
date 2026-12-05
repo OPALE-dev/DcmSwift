@@ -24,6 +24,13 @@ public struct DICOMPresentationState: Sendable, Equatable {
         /// Referenced Frame Number, from 1; empty for every frame.
         public let frames: [Int]
 
+        /// An image, or some of its frames from 1.
+        public init(sopClassUID: String, sopInstanceUID: String, frames: [Int] = []) {
+            self.sopClassUID = sopClassUID
+            self.sopInstanceUID = sopInstanceUID
+            self.frames = frames
+        }
+
         public func holds(_ sopInstanceUID: String, frame: Int) -> Bool {
             self.sopInstanceUID == sopInstanceUID && (frames.isEmpty || frames.contains(frame + 1))
         }
