@@ -113,6 +113,30 @@ public struct DICOMImageGeometry: Sendable, Equatable {
             && point.row >= -0.5 && point.row <= Double(rows) - 0.5
     }
 
+    /// The frame of an image whose plane is nearest to a point of the patient, among the frames it falls on:
+    /// the slice of a breast tomosynthesis, or of an enhanced multi-frame image, that holds the point.
+    /// - Parameters:
+    ///   - point: x, y and z in the patient, in millimeters.
+    ///   - dataset: the image, its frames placed by their Functional Groups or its Image Plane Module.
+    ///   - frameOfReferenceUID: the Frame of Reference of the point; nil to accept any. An image of another
+    ///     Frame of Reference, or that gives none, holds no point of it.
+    /// - Returns: the frame, from 0, the pixel position of the point there, and its distance from the plane;
+    ///   nil when no frame has a plane, or the point falls on none.
+    public static func nearestFrame(to point: [Double], in dataset: DataSet, frameOfReferenceUID: String? = nil)
+        -> (frame: Int, point: Point, distance: Double)? {
+        guard point.count == 3 else { return nil }
+        let frames = max(1, DICOMAttributeScope(dataset: dataset).integer("NumberOfFrames") ?? 1)
+        var best: (frame: Int, point: Point, distance: Double)?
+        for frame in 0..<frames {
+            guard let geometry = DICOMImageGeometry(dataset: dataset, frame: frame) else { continue }
+            if let frameOfReferenceUID, geometry.frameOfReferenceUID != frameOfReferenceUID { return nil }
+            let found = geometry.pixelPosition(of: point)
+            guard geometry.contains(found.point), best.map({ abs(found.distance) < abs($0.distance) }) ?? true else { continue }
+            best = (frame, found.point, found.distance)
+        }
+        return best
+    }
+
     // MARK: - Reference lines
 
     /// Where another image crosses this one: the segment, in the pixel

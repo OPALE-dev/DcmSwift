@@ -63,3 +63,24 @@ public enum DICOMLaterality {
         return first(scope, "ImageLaterality") ?? first(scope, "Laterality")
     }
 }
+
+/// View Position (0018,5101) of a frame: of a projection radiograph, such as “PA”, “CC” or “MLO”.
+public enum DICOMViewPosition {
+    /// View Position of a frame, from 0: in the Functional Group of the frame that holds it, else the shared ones,
+    /// whichever macro it is (some breast tomosynthesis and projection images write it per frame), else the top
+    /// level of the Data Set; nil when absent or empty.
+    /// - Parameters:
+    ///   - dataSet: the image.
+    ///   - frame: the frame, from 0.
+    /// - Returns: the value as written, upper-cased, and where it was read.
+    public static func of(_ dataSet: DataSet, frame: Int = 0) -> (value: String, source: DICOMFunctionalGroups.Source)? {
+        func value(_ scope: DICOMAttributeScope) -> String? {
+            scope.strings("ViewPosition").first.flatMap { $0.isEmpty ? nil : $0.uppercased() }
+        }
+        if let found = DICOMFunctionalGroups(dataSet: dataSet).macro(holding: "ViewPosition", frame: frame),
+           let written = value(DICOMAttributeScope(item: found.item)) {
+            return (written, found.source)
+        }
+        return value(DICOMAttributeScope(dataset: dataSet)).map { ($0, .dataSet) }
+    }
+}

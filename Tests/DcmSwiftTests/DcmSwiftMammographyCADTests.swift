@@ -170,7 +170,7 @@ final class DcmSwiftMammographyCADTests: XCTestCase {
                         scoord(C.center, "CIRCLE", [5, 5, 9, 5], image: DICOMSRContentItem("SELECTED FROM", nil, .reference([1, 9]))),
                     ]),
                     // An intent outside CID 6034, coordinates without image, and odd Graphic Data.
-                    DICOMSRContentItem("INFERRED FROM", C.singleImageFinding, .code(DICOMCode("F-01796", scheme: "SRT", meaning: "Mass")), children: [
+                    DICOMSRContentItem("INFERRED FROM", C.singleImageFinding, .code(DICOMCode("M1", scheme: "99LOCAL", meaning: "Mass")), children: [
                         DICOMSRContentItem("HAS CONCEPT MOD", C.renderingIntent, .code(unknown)),
                         DICOMSRContentItem("HAS PROPERTIES", C.center, .spatialCoordinates(graphicType: "POINT", points: [3])),
                     ]),
@@ -228,6 +228,110 @@ final class DcmSwiftMammographyCADTests: XCTestCase {
         XCTAssertEqual(read.findings.last?.components.map(\.identifier), [[1, 2, 1, 2]])
         // Once each, though referenced twice.
         XCTAssertEqual(read.allFindings.map(\.identifier), [[1, 2, 1, 2], [1, 2, 1, 3]])
+    }
+
+    /// A breast tomosynthesis CAD: a cluster in the patient (SCOORD3D), its properties of TID 4010 and 4009,
+    /// restated from an earlier report (TID 4022); a mass of an older file in SNOMED RT.
+    func testPropertiesCoordinatesInThePatientAndAFindingRestated() throws {
+        let frame = "2.25.369.9"
+        let dbt = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.13.1.3", sopInstanceUID: "2.25.369.3.1")
+        let earlier = DICOMSRReference(sopClassUID: DICOMStructuredReport.mammographyCAD, sopInstanceUID: "2.25.369.8.1")
+        let distribution = DICOMCode("111008", scheme: "DCM", meaning: "Calcification Distribution")
+        let type = DICOMCode("111009", scheme: "DCM", meaning: "Calcification Type")
+        let grouped = DICOMCode("129766004", scheme: "SCT", meaning: "Grouped calcification distribution")
+        let count = DICOMCode("111038", scheme: "DCM", meaning: "Number of calcifications")
+        let calcification = DICOMSRContentItem("INFERRED FROM", C.singleImageFinding, .code(calcification), children: [
+            intent(.presentationOptional),
+            DICOMSRContentItem("HAS PROPERTIES", type, .code(DICOMCode("129749001", scheme: "SCT", meaning: "Coarse (popcorn-like) calcification"))),
+            DICOMSRContentItem("HAS PROPERTIES", C.center, .spatialCoordinates3D(graphicType: "POINT", points: [2, 2, 3], frameOfReferenceUID: frame)),
+        ])
+        let cluster = DICOMSRContentItem("CONTAINS", C.singleImageFinding, .code(cluster), children: [
+            intent(.presentationRequired),
+            DICOMSRContentItem("HAS OBS CONTEXT", C.originalSource, .composite(earlier)),
+            DICOMSRContentItem("HAS OBS CONTEXT", DICOMSRCodes.observerType, .code(DICOMSRCodes.device)),
+            DICOMSRContentItem("HAS OBS CONTEXT", DICOMSRCodes.deviceObserverUID, .uidReference("2.25.369.7")),
+            DICOMSRContentItem("HAS OBS CONTEXT", DICOMSRCodes.deviceObserverName, .text("SyntheticCAD")),
+            number(C.certaintyOfFinding, 70),
+            DICOMSRContentItem("HAS PROPERTIES", distribution, .code(grouped), children: [
+                DICOMSRContentItem("HAS PROPERTIES", count, .number(5, units: DICOMCode("{calcifications}", scheme: "UCUM", meaning: "calcifications"), qualifier: nil)),
+            ]),
+            DICOMSRContentItem("HAS PROPERTIES", C.center, .spatialCoordinates3D(graphicType: "POINT", points: [2, 2, 3], frameOfReferenceUID: frame)),
+            DICOMSRContentItem("HAS PROPERTIES", C.outline, .spatialCoordinates3D(graphicType: "POLYLINE", points: [1, 1, 3, 3, 1, 3, 3, 3, 3, 1, 3, 3, 1, 1, 3],
+                                                                                  frameOfReferenceUID: frame)),
+            calcification,
+        ])
+        let older = DICOMSRContentItem("CONTAINS", C.singleImageFinding, .code(DICOMCode("F-01791", scheme: "SRT", meaning: "Mammographic breast mass")), children: [
+            intent(.presentationRequired),
+            DICOMSRContentItem("HAS PROPERTIES", C.center, .spatialCoordinates3D(graphicType: "POINT", points: [1, 2], frameOfReferenceUID: frame)),
+        ])
+        let document = DICOMStructuredReport(sopClassUID: DICOMStructuredReport.mammographyCAD, template: ("DCMR", "4000"),
+            root: DICOMSRContentItem(nil, C.mammographyCADReport, .container(continuity: "SEPARATE"), children: [
+                DICOMSRContentItem("CONTAINS", C.imageLibrary, .container(continuity: "SEPARATE"), children: [
+                    DICOMSRContentItem("CONTAINS", nil, .image(dbt)),
+                ]),
+                DICOMSRContentItem("CONTAINS", C.summary, .code(DICOMCode("111242", scheme: "DCM", meaning: "All algorithms succeeded; with findings")),
+                                   children: [cluster, older]),
+            ]))
+        let read = try XCTUnwrap(DICOMCADReport(document: try roundTrip(document)))
+        XCTAssertEqual(read.issues, [
+            .coordinatesInPatient(item: [1, 2, 1, 8], frameOfReferenceUID: frame),
+            .coordinatesInPatient(item: [1, 2, 1, 9], frameOfReferenceUID: frame),
+            .coordinatesInPatient(item: [1, 2, 1, 10, 3], frameOfReferenceUID: frame),
+            .coordinatesInPatient(item: [1, 2, 2, 2], frameOfReferenceUID: frame),
+            .unreadableGraphicData(item: [1, 2, 2, 2], graphicType: "POINT", count: 2),
+        ])
+        let all = read.allFindings
+        XCTAssertEqual(all.map(\.category), [.calcificationCluster, .individualCalcification, .mass])
+        let found = all[0]
+        XCTAssertEqual(found.center?.points, [2, 2, 3])
+        XCTAssertEqual(found.center?.frameOfReferenceUID, frame)
+        XCTAssertEqual(found.center?.isInPatient, true)
+        XCTAssertNil(found.image)
+        XCTAssertEqual(found.frameOfReferenceUID, frame)
+        XCTAssertEqual(found.outline?.points.count, 15)
+        // Its properties as written, nested; those read elsewhere left out.
+        XCTAssertEqual(found.properties, [
+            .init(concept: distribution, value: .code(grouped), depth: 0),
+            .init(concept: count, value: .number(5, units: DICOMCode("{calcifications}", scheme: "UCUM", meaning: "calcifications")), depth: 1),
+        ])
+        XCTAssertEqual(all[1].properties.map(\.concept), [type])
+        // Restated from an earlier report, with its observer.
+        XCTAssertEqual(found.originalSource?.sopInstanceUID, earlier.sopInstanceUID)
+        XCTAssertEqual(found.observers, [.device(uid: "2.25.369.7", name: "SyntheticCAD")])
+        XCTAssertNil(all[1].originalSource)
+        XCTAssertEqual(all[1].observers, [])
+        // An older file's SNOMED RT code by value, whatever its meaning.
+        XCTAssertEqual(DICOMCADReport.Category(type: DICOMCode("F-01796", scheme: "SRT", meaning: "Mass")), .density)
+        XCTAssertEqual(DICOMCADReport.Category(type: DICOMCode("F-01775", scheme: "SRT", meaning: "")), .calcificationCluster)
+        XCTAssertEqual(DICOMCADReport.Category(type: DICOMCode("F-01795", scheme: "SRT", meaning: "")), .architecturalDistortion)
+    }
+
+    /// The slice of a tomosynthesis that holds a point of the patient, by its Frame of Reference.
+    func testTheFrameOfAMultiFrameImageThatHoldsAPoint() throws {
+        let image = DICOMDataSetBuilder()
+        image.set("SOPClassUID", "1.2.840.10008.5.1.4.1.1.13.1.3")
+        image.set("FrameOfReferenceUID", "2.25.369.9")
+        image.set("NumberOfFrames", "5")
+        image.set("Rows", UInt16(12), vr: .US)
+        image.set("Columns", UInt16(16), vr: .US)
+        image.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+            image.sequence("PlaneOrientationSequence", in: shared, items: [{ item in image.set("ImageOrientationPatient", "1\\0\\0\\0\\1\\0", in: item) }])
+            image.sequence("PixelMeasuresSequence", in: shared, items: [{ item in
+                image.set("PixelSpacing", "0.5\\0.5", in: item)
+                image.set("SliceThickness", "1", in: item)
+            }])
+        }])
+        image.sequence("PerFrameFunctionalGroupsSequence", items: (0..<5).map { slice in { frame in
+            image.sequence("PlanePositionSequence", in: frame, items: [{ item in image.set("ImagePositionPatient", "0\\0\\\(slice)", in: item) }])
+        } })
+        let dataSet = image.finish()
+        let found = try XCTUnwrap(DICOMImageGeometry.nearestFrame(to: [2, 2, 2.9], in: dataSet, frameOfReferenceUID: "2.25.369.9"))
+        XCTAssertEqual(found.frame, 3)
+        XCTAssertEqual(found.point, .init(column: 4, row: 4))
+        XCTAssertEqual(found.distance, -0.1, accuracy: 1e-9)
+        XCTAssertNil(DICOMImageGeometry.nearestFrame(to: [2, 2, 3], in: dataSet, frameOfReferenceUID: "2.25.404"))
+        XCTAssertNil(DICOMImageGeometry.nearestFrame(to: [50, 2, 3], in: dataSet))
+        XCTAssertEqual(DICOMImageGeometry.nearestFrame(to: [0, 5.5, -1], in: dataSet)?.frame, 0)
     }
 
     func testTheCodesAreThoseOfTheStandard() throws {
