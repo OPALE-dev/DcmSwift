@@ -179,6 +179,7 @@ final class DcmSwiftMaskSubtractionTests: XCTestCase {
         XCTAssertFalse(again.isRecommended)
         XCTAssertEqual(again.shift(for: 1)?.column, -1)
         XCTAssertNil(native.element(forTagName: "MaskVisibilityPercentage"))
+        XCTAssertEqual(native.string(forTag: "PresentationLUTShape"), "IDENTITY")
         // An image whose items apply to none of its frames gives no state.
         XCTAssertNil(DICOMMaskSubtraction(items: [.init(operation: .none)], isRecommended: true)
             .presentationState(of: image, subtracted: true, frameRate: 10))

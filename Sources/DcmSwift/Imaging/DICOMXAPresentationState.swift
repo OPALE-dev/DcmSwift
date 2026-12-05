@@ -147,8 +147,9 @@ extension DICOMMaskSubtraction {
                 }
             }])
         }])
-        // Softcopy Presentation LUT.
-        builder.set("PresentationLUTShape", "IDENTITY")
+        // Softcopy Presentation LUT: a MONOCHROME1 image keeps its look, its values inverted.
+        let inverted = scope.strings("PhotometricInterpretation").first == "MONOCHROME1"
+        builder.set("PresentationLUTShape", inverted ? "INVERSE" : "IDENTITY")
         return builder.finish()
     }
 
