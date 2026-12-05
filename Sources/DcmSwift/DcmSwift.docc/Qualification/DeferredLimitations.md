@@ -255,6 +255,19 @@ conformance without that evidence.
 - Exchange generated file-sets with independent tools and representative
   devices before claiming interoperability.
 
+## Advanced Blending Presentation State
+
+- `DICOMPresentationState.AdvancedBlending` reads the inputs and steps and blends
+  the colors of one pixel; it does not sample the inputs on a plane, register
+  them (the Referenced Spatial Registration Sequence is given, not resolved) or
+  apply a Modality LUT: the caller does. Thresholds and windows are compared
+  with the values the caller gives, Modality values in DicomiX.
+- PS3.3 C.11.33 does not say over which values an input without a window is
+  spread: those its thresholds keep within the values of the input, else every
+  value of the input. A VOI LUT given as a table, a VOI LUT Function other than
+  LINEAR, a Referenced Optical Path Identifier, Time Series Blending and
+  Geometry for Display are read or reported, not applied.
+
 ## Alternate representations
 
 - DICOM JSON: private elements keep VR UN unless sent with a VR (no vendor

@@ -3,8 +3,9 @@
 //  DcmSwift
 //
 //  A Softcopy Presentation State: Grayscale (PS3.3 A.33.1), and what the
-//  Color (A.33.2), Pseudo-Color (A.33.3) and Blending (A.33.4) ones add:
-//  an ICC Profile, a Palette Color LUT, two sets of images blended. How images
+//  Color (A.33.2), Pseudo-Color (A.33.3), Blending (A.33.4) and Advanced
+//  Blending (A.33.7) ones add: an ICC Profile, a Palette Color LUT, two sets
+//  of images blended, several series blended. How images
 //  stored elsewhere are to be shown. It names its images, and gives the
 //  graphics and the texts drawn over them (C.10.5) in layers (C.10.7), the
 //  shutter that masks them (C.7.6.11), the area displayed (C.10.4), the
@@ -22,6 +23,13 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let sopInstanceUID: String
         /// Referenced Frame Number, from 1; empty for every frame.
         public let frames: [Int]
+
+        /// An image, or some of its frames from 1.
+        public init(sopClassUID: String, sopInstanceUID: String, frames: [Int] = []) {
+            self.sopClassUID = sopClassUID
+            self.sopInstanceUID = sopInstanceUID
+            self.frames = frames
+        }
 
         public func holds(_ sopInstanceUID: String, frame: Int) -> Bool {
             self.sopInstanceUID == sopInstanceUID && (frames.isEmpty || frames.contains(frame + 1))
@@ -239,7 +247,9 @@ public struct DICOMPresentationState: Sendable, Equatable {
         case pseudoColor = "1.2.840.10008.5.1.4.1.1.11.3"
         /// Blending Softcopy Presentation State (A.33.4): a set of images superimposed in color on another.
         case blending = "1.2.840.10008.5.1.4.1.1.11.4"
-        /// Any other class (XA/XRF, Advanced Blending, volumetric…): what it shares with a grayscale state is read, the rest is not.
+        /// Advanced Blending Presentation State (A.33.7): several series, each through its window or thresholds and palette, blended by steps.
+        case advancedBlending = "1.2.840.10008.5.1.4.1.1.11.8"
+        /// Any other class (XA/XRF, volumetric…): what it shares with a grayscale state is read, the rest is not.
         case other = ""
     }
 
@@ -276,6 +286,18 @@ public struct DICOMPresentationState: Sendable, Equatable {
         case noPalette
         /// A Blending state whose Blending Sequence does not hold an underlying and a superimposed set and their opacity.
         case blendingIncomplete
+        /// An Advanced Blending state without an Item in Advanced Blending Sequence.
+        case advancedBlendingWithoutInput
+        /// The Blending Input Numbers of the inputs are not the ordinals from 1.
+        case blendingInputNumbers([Int])
+        /// A threshold of an input of an unknown type, or without the values its type needs.
+        case thresholdUnreadable(input: Int, type: String, values: Int)
+        /// A Blending Mode other than EQUAL and FOREGROUND.
+        case blendingModeUnknown(String)
+        /// An Item of Blending Display Sequence whose inputs or Relative Opacity do not fit its mode, by its place from 1.
+        case blendingStepUnreadable(step: Int)
+        /// The blending steps do not make a single output from the inputs: a missing input, a number given twice, or no last step.
+        case blendingWithoutOutput
         /// No Referenced Series Sequence, or no image in it.
         case noReferencedImage
         /// A part of the state names an image the state does not reference.
@@ -303,6 +325,8 @@ public struct DICOMPresentationState: Sendable, Equatable {
     /// ICC Profile (0028,2000) of the state (C.11.15).
     public let iccProfile: Data?
     public let blending: Blending?
+    /// The inputs and the steps of an Advanced Blending state.
+    public let advancedBlending: AdvancedBlending?
     public let sopInstanceUID: String
     public let label: String?
     public let stateDescription: String?
@@ -332,7 +356,7 @@ public struct DICOMPresentationState: Sendable, Equatable {
             && a.layers == b.layers && a.shutter == b.shutter && a.areas == b.areas && a.rotation == b.rotation
             && a.isFlipped == b.isFlipped && a.windows == b.windows && a.presentationShape == b.presentationShape
             && a.issues == b.issues && a.kind == b.kind && a.palette == b.palette && a.iccProfile == b.iccProfile
-            && a.blending == b.blending
+            && a.blending == b.blending && a.advancedBlending == b.advancedBlending
     }
 
     /// Grayscale Softcopy Presentation State Storage.
@@ -350,6 +374,13 @@ public struct DICOMPresentationState: Sendable, Equatable {
     /// Whether the state references a frame of an image, from 0.
     public func applies(to sopInstanceUID: String, frame: Int = 0) -> Bool {
         references.contains { $0.holds(sopInstanceUID, frame: frame) }
+    }
+
+    /// Whether the state applies to a frame of an image of a series: by its references, or, for an Advanced Blending
+    /// state, by an input that stands for every image of the series.
+    public func applies(to sopInstanceUID: String, frame: Int = 0, seriesInstanceUID: String?) -> Bool {
+        applies(to: sopInstanceUID, frame: frame)
+            || advancedBlending?.input(holding: sopInstanceUID, frame: frame, seriesInstanceUID: seriesInstanceUID) != nil
     }
 
     private static func holds(_ references: [ImageReference], _ sopInstanceUID: String, _ frame: Int) -> Bool {
@@ -440,6 +471,8 @@ public struct DICOMPresentationState: Sendable, Equatable {
             }
         }
         self.blending = blending
+        let advancedBlending = kind == .advancedBlending ? Self.readAdvancedBlending(scope, issues: &issues) : nil
+        self.advancedBlending = advancedBlending
         label = text(scope, "ContentLabel")
         stateDescription = text(scope, "ContentDescription")
         creator = text(scope, "ContentCreatorName")
@@ -447,10 +480,11 @@ public struct DICOMPresentationState: Sendable, Equatable {
             .joined(separator: " ").nilIfEmpty
 
         // A Blending state references its images in its two sets: the state applies to the underlying ones.
-        let references = blending?.underlying.references
+        // An Advanced Blending state references them in its inputs: it applies to each.
+        let references = blending?.underlying.references ?? advancedBlending?.inputs.flatMap(\.references)
             ?? scope.items("ReferencedSeriesSequence").flatMap { images(DICOMAttributeScope(item: $0)) }
         self.references = references
-        if references.isEmpty { issues.append(.noReferencedImage) }
+        if references.isEmpty, advancedBlending == nil, kind != .advancedBlending { issues.append(.noReferencedImage) }
         func check(_ part: String, _ named: [ImageReference]) {
             for image in named where !references.contains(where: { $0.sopInstanceUID == image.sopInstanceUID }) {
                 issues.append(.imageNotReferenced(part: part, sopInstanceUID: image.sopInstanceUID))
@@ -552,7 +586,8 @@ public struct DICOMPresentationState: Sendable, Equatable {
         hasModalityTable = !scope.items("ModalityLUTSequence").isEmpty
         presentationShape = scope.strings("PresentationLUTShape").first.flatMap { $0.isEmpty ? nil : $0 }
         hasPresentationTable = !scope.items("PresentationLUTSequence").isEmpty
-        if presentationShape == nil && !hasPresentationTable { issues.append(.noPresentationLUT) }
+        // The output of an Advanced Blending state is in color: it has no Presentation LUT.
+        if presentationShape == nil && !hasPresentationTable, kind != .advancedBlending { issues.append(.noPresentationLUT) }
         self.issues = issues
     }
 }
