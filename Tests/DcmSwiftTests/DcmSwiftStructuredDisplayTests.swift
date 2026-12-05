@@ -59,6 +59,9 @@ final class DcmSwiftStructuredDisplayTests: XCTestCase {
         XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
         XCTAssertEqual(dataSet.string(forTag: "SpecificCharacterSet"), "ISO_IR 192")
         XCTAssertEqual(dataSet.string(forTag: "Modality"), "PR")
+        // Of modality PR, it is not a presentation state.
+        XCTAssertFalse(DICOMPresentationState.isPresentationState(dataSet))
+        XCTAssertNil(DICOMPresentationState(dataSet: dataSet))
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sd-\(UUID().uuidString).dcm")
         defer { try? FileManager.default.removeItem(at: url) }
