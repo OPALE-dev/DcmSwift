@@ -152,6 +152,7 @@ a dot abbreviate `1.2.840.10008.1.2`.
 | JPEG XL | .4.110, .4.111, .4.112 | ✓ | ✓ | libjxl and imagecodecs; recompressed JPEG rebuilt bit for bit |
 | JPEG 2000 Part 2 multi-component | .4.92, .4.93 | ✓ | ✓ | Kakadu 8.4.1 in both directions; lossless cases bit-exact, lossy within 1 |
 | JPIP Referenced | .4.94, .4.95, .4.204, .4.205 | ✓ | | Frames retrieved from the Pixel Data Provider URL over JPIP and rebuilt as codestreams; kdu_server, every codestream identical through kdu_expand |
+| MPEG-2 Main Profile (frame pictures) | .4.100, .4.101 and their fragmentable .1 | ✓ | | ISO/IEC 13818-2, against the reconstruction of a test encoder; field pictures and dual prime refused |
 
 ¹ Disabled by default. HTJ2K is encoded by the OpenJPH encoder and decoded by
 the HT block decoder of OpenJPEG; DcmSwift never calls the OpenJPH decoder,

@@ -6,8 +6,8 @@
 //  MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265. The Fragments concatenated are
 //  one elementary stream; DcmSwift gives its bytes, its access units in
 //  decoding order with their display order, its parameter sets and what
-//  its sequence parameters say. Decoding the pictures is left to a
-//  platform decoder.
+//  its sequence parameters say. Decoding H.264 and HEVC pictures is left
+//  to a platform decoder; MPEG-2 pictures are decoded by DICOMMPEG2Decoder.
 //
 
 import Foundation
@@ -42,17 +42,36 @@ public struct DICOMVideoStream: Sendable {
         transferSyntaxes[uid.trimmingCharacters(in: CharacterSet(charactersIn: " \0"))]?.codec
     }
 
+    /// How a picture of the stream is coded.
+    public enum Structure: Sendable, Equatable {
+        /// A frame: progressive, or interlaced with frame or MBAFF coding.
+        case frame
+        /// Two complementary field pictures (H.264 PAFF), shown as one frame, woven.
+        case fieldPair
+        /// A field picture without its complementary field.
+        case field
+    }
+
     /// A picture of the stream: its NAL units, in decoding order.
     public struct AccessUnit: Sendable, Equatable {
-        /// The NAL units of the picture, without start code, as ranges of ``stream``.
+        /// The NAL units of the picture, without start code, as ranges of
+        /// ``stream``; those of both fields of a field pair.
         public let nalUnits: [Range<Int>]
-        /// Whether decoding can start at it: an IDR picture (H.264 type 5,
-        /// HEVC IDR or BLA), or the first picture.
+        /// Whether decoding can start at it and its picture order count is
+        /// reset: an IDR picture (H.264 type 5, HEVC IDR or BLA), or the first picture.
         public let isRandomAccess: Bool
-        /// Its picture order count, nil when it cannot be derived.
+        /// Its picture order count, nil when it cannot be derived; the least
+        /// of both fields for a field pair.
         public let pictureOrderCount: Int?
         /// Its place in display order, among all the pictures.
         public internal(set) var displayIndex: Int
+        /// Whether decoding can start at it although its picture order count
+        /// goes on: an H.264 recovery point SEI (D.2.8) with
+        /// recovery_frame_cnt 0, or an HEVC CRA picture. The pictures shown
+        /// before it are not decodable from it.
+        public internal(set) var isRecoveryPoint = false
+        /// A frame, a field pair or a lone field.
+        public internal(set) var structure: Structure = .frame
     }
 
     /// What the sequence parameters of the stream say.
@@ -68,6 +87,13 @@ public struct DICOMVideoStream: Sendable {
         public let chromaFormat: Int
         /// Bits of a luma sample.
         public let bitDepth: Int
+        /// Whether the pictures may be interlaced: H.264 frame_mbs_only_flag 0,
+        /// MPEG-2 progressive_sequence 0.
+        public var isInterlaced = false
+        /// Whether frames may mix frame and field macroblock pairs (H.264 MBAFF).
+        public var isMBAFF = false
+        /// H.264 pic_order_cnt_type: 0, 1 or 2; nil for the other codecs.
+        public var pictureOrderCountType: Int?
     }
 
     public let transferSyntaxUID: String
@@ -82,12 +108,18 @@ public struct DICOMVideoStream: Sendable {
     public let stream: Data
     /// Frame Time (0018,1063) in milliseconds, else 1000 / Cine Rate (0018,0040).
     public let frameTime: Double?
-    /// The pictures of an H.264 or HEVC stream, in decoding order; empty for MPEG-2.
+    /// The pictures of the stream, in decoding order. Those of MPEG-2 hold
+    /// the start codes of a picture and of the headers before it, each range
+    /// from the byte of its code on.
     public let accessUnits: [AccessUnit]
     /// The first sequence parameters of the stream, when they can be read.
     public let parameters: Parameters?
     /// What does not hold together, said without refusing the stream.
     public let deviations: [Deviation]
+    /// The view_id of the non-base views of an H.264 MVC stream (Stereo
+    /// High, PS3.5 8.2.6): their NAL units stay in the access units and are
+    /// not given to the decoder of the base view.
+    public let secondaryViews: [Int]
 
     /// What does not hold together in a video, said without refusing it.
     public enum Deviation: Sendable, Equatable, CustomStringConvertible {
@@ -176,6 +208,15 @@ public struct DICOMVideoStream: Sendable {
     /// The frames a second, from ``frameTime``.
     public var framesPerSecond: Double? { frameTime.map { 1000 / $0 } }
 
+    /// The access units where decoding can start, in decoding order: random
+    /// access points and recovery points.
+    public var entryPoints: [Int] {
+        accessUnits.indices.filter { accessUnits[$0].isRandomAccess || accessUnits[$0].isRecoveryPoint }
+    }
+
+    /// Whether some pictures are coded as fields.
+    public var hasFieldPictures: Bool { accessUnits.contains { $0.structure != .frame } }
+
     /// Reads the video stream of a Data Set whose Transfer Syntax is a video one.
     public init(dataset: DataSet) throws {
         let uid = (dataset.transferSyntax?.tsUID ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " \0"))
@@ -216,13 +257,17 @@ public struct DICOMVideoStream: Sendable {
         let bytes = [UInt8](stream)
         var parameters: Parameters?
         var units: [AccessUnit] = []
+        var views: [Int] = []
         switch syntax.codec {
         case .mpeg2:
             parameters = Self.mpeg2Parameters(bytes)
+            units = Self.mpeg2AccessUnits(bytes)
+            if units.isEmpty { deviations.append(.noPicture) }
         case .h264, .hevc:
             let parsed = Self.accessUnits(bytes, codec: syntax.codec)
             units = parsed.units
             parameters = parsed.parameters
+            views = parsed.views
             if units.isEmpty { deviations.append(.noPicture) }
         }
         if !units.isEmpty, units.count != description.numberOfFrames {
@@ -245,6 +290,7 @@ public struct DICOMVideoStream: Sendable {
         self.accessUnits = units
         self.parameters = parameters
         self.deviations = deviations
+        self.secondaryViews = views
     }
 
     /// The type of a NAL unit of the stream.
@@ -252,9 +298,14 @@ public struct DICOMVideoStream: Sendable {
         Self.nalUnitType(stream[stream.startIndex + unit.lowerBound], codec: codec)
     }
 
-    /// Whether a NAL unit type is a parameter set: SPS and PPS, and VPS for HEVC.
+    /// Whether a NAL unit type is a parameter set: SPS and PPS, and VPS for
+    /// HEVC; the sequence header for MPEG-2.
     public func isParameterSet(_ type: Int) -> Bool {
-        codec == .hevc ? (32...34).contains(type) : type == 7 || type == 8
+        switch codec {
+        case .hevc: (32...34).contains(type)
+        case .h264: type == 7 || type == 8
+        case .mpeg2: type == 0xB3
+        }
     }
 
     /// The parameter sets in effect from an access unit on: the last of each
@@ -271,21 +322,40 @@ public struct DICOMVideoStream: Sendable {
     }
 
     /// The access units to decode, in decoding order, for the picture shown
-    /// at a display index: from the random access point before it to the
-    /// last picture whose display index can be at most `through`.
+    /// at a display index: from the nearest entry point before it from which
+    /// it can be decoded (a random access point, or a recovery point shown
+    /// at or before it) to the last picture whose display index can be at
+    /// most `through`.
     public func decodingRange(forDisplayIndex index: Int, through last: Int? = nil) -> Range<Int>? {
         guard let position = accessUnits.firstIndex(where: { $0.displayIndex == index }) else { return nil }
-        let start = accessUnits[...position].lastIndex { $0.isRandomAccess } ?? 0
+        let start = accessUnits[...position].indices.last { entry in
+            let unit = accessUnits[entry]
+            return unit.isRandomAccess || (unit.isRecoveryPoint && unit.displayIndex <= index)
+        } ?? 0
         let next = accessUnits[(position + 1)...].firstIndex { $0.isRandomAccess } ?? accessUnits.count
         // A picture is decoded at most 16 pictures after it is shown (the largest DPB).
         let reach = max(position, (last ?? index) + 16 + 1)
         return start..<min(next, max(position + 1, reach))
     }
 
+    /// Whether the picture shown at a display index is decodable when
+    /// decoding starts at an access unit: after a recovery point, the
+    /// pictures shown before it may refer to pictures not decoded.
+    public func isDecodable(displayIndex index: Int, from start: Int) -> Bool {
+        guard accessUnits.indices.contains(start) else { return false }
+        let unit = accessUnits[start]
+        return unit.isRandomAccess || index >= unit.displayIndex
+    }
+
     // MARK: - NAL units
 
+    /// The type of a NAL unit by its first byte; the start code value for MPEG-2.
     static func nalUnitType(_ header: UInt8, codec: Codec) -> Int {
-        codec == .hevc ? Int(header >> 1) & 0x3F : Int(header) & 0x1F
+        switch codec {
+        case .hevc: Int(header >> 1) & 0x3F
+        case .h264: Int(header) & 0x1F
+        case .mpeg2: Int(header)
+        }
     }
 
     /// The NAL units of an Annex B byte stream, start codes and trailing zero bytes excluded.
@@ -310,12 +380,14 @@ public struct DICOMVideoStream: Sendable {
     }
 
     /// The access units of an H.264 or HEVC stream (H.264 7.4.1.2.3, H.265
-    /// 7.4.2.4.4) with their picture order count and display order.
-    static func accessUnits(_ bytes: [UInt8], codec: Codec) -> (units: [AccessUnit], parameters: Parameters?) {
+    /// 7.4.2.4.4) with their picture order count and display order; the two
+    /// fields of an H.264 field pair in one; the view_id of the MVC non-base views.
+    static func accessUnits(_ bytes: [UInt8], codec: Codec) -> (units: [AccessUnit], parameters: Parameters?, views: [Int]) {
         let hevc = codec == .hevc
         var groups: [[Range<Int>]] = []
         var current: [Range<Int>] = []
         var hasPicture = false
+        var views = Set<Int>()
         for unit in nalUnits(in: bytes) where unit.count >= (hevc ? 3 : 2) {
             let type = nalUnitType(bytes[unit.lowerBound], codec: codec)
             let isVCL = hevc ? type < 32 : (1...5).contains(type)
@@ -331,28 +403,57 @@ public struct DICOMVideoStream: Sendable {
             }
             current.append(unit)
             if isVCL { hasPicture = true }
+            // A slice of a non-base MVC view (H.7.3.1.1): its view_id after svc_extension_flag 0, non_idr_flag and priority_id.
+            if !hevc, type == 20, unit.count >= 4, bytes[unit.lowerBound + 1] & 0x80 == 0 {
+                views.insert(Int(bytes[unit.lowerBound + 2]) << 2 | Int(bytes[unit.lowerBound + 3]) >> 6)
+            }
         }
         if hasPicture { groups.append(current) }
 
         var order = PictureOrder(codec: codec)
-        var units: [AccessUnit] = []
-        for (index, group) in groups.enumerated() {
-            for unit in group {
+        var pictures: [(group: [Range<Int>], info: PictureOrder.Info)] = []
+        for group in groups {
+            for unit in group where order.reads(nalUnitType(bytes[unit.lowerBound], codec: codec)) {
                 order.read(Array(bytes[unit]))
             }
             let slice = group.first { unit in
                 let type = nalUnitType(bytes[unit.lowerBound], codec: codec)
                 return hevc ? type < 32 : (1...5).contains(type)
             }
-            let picture = slice.map { order.picture(Array(bytes[$0])) } ?? (isIDR: false, count: nil)
-            units.append(AccessUnit(nalUnits: group, isRandomAccess: index == 0 || picture.isIDR,
-                                    pictureOrderCount: picture.count, displayIndex: index))
+            pictures.append((group, slice.map { order.picture(Array(bytes[$0])) } ?? PictureOrder.Info()))
         }
-        // Display order: by picture order count between random access points,
-        // decoding order where a count is missing.
+        // A field followed by the field of the other parity with the same
+        // frame_num, not an IDR picture: a pair, shown as one frame (H.264 3.30).
+        var units: [AccessUnit] = []
+        var resets: [Bool] = []
+        var index = 0
+        while index < pictures.count {
+            var (group, info) = pictures[index]
+            var structure = info.bottomField == nil ? Structure.frame : .field
+            var count = info.count
+            if let parity = info.bottomField, index + 1 < pictures.count {
+                let second = pictures[index + 1].info
+                if let other = second.bottomField, other != parity, !second.isIDR, second.frameNum == info.frameNum {
+                    group += pictures[index + 1].group
+                    structure = .fieldPair
+                    count = count.flatMap { first in second.count.map { min(first, $0) } }
+                    index += 1
+                }
+            }
+            var unit = AccessUnit(nalUnits: group, isRandomAccess: units.isEmpty || info.isIDR, pictureOrderCount: count,
+                                  displayIndex: units.count)
+            unit.isRecoveryPoint = !unit.isRandomAccess && info.isRecoveryPoint
+            unit.structure = structure
+            units.append(unit)
+            resets.append(unit.isRandomAccess || info.resetsOrder)
+            index += 1
+        }
+        // Display order: by picture order count between the pictures that
+        // reset it (IDR, memory_management_control_operation 5), decoding
+        // order where a count is missing.
         var start = 0
         while start < units.count {
-            let end = units[(start + 1)...].firstIndex { $0.isRandomAccess } ?? units.count
+            let end = resets[(start + 1)...].firstIndex { $0 } ?? units.count
             if units[start..<end].allSatisfy({ $0.pictureOrderCount != nil }) {
                 let ranked = (start..<end).sorted {
                     (units[$0].pictureOrderCount!, $0) < (units[$1].pictureOrderCount!, $1)
@@ -361,7 +462,51 @@ public struct DICOMVideoStream: Sendable {
             }
             start = end
         }
-        return (units, order.parameters)
+        return (units, order.parameters, views.sorted())
+    }
+
+    /// The pictures of an MPEG-2 stream (ISO/IEC 13818-2 6.2): each picture
+    /// with the sequence and group of pictures headers before it. An I or P
+    /// picture is shown after the B pictures that follow it (6.1.1.11); the
+    /// first picture is the random access point, the other I pictures recovery points.
+    static func mpeg2AccessUnits(_ bytes: [UInt8]) -> [AccessUnit] {
+        var groups: [[Range<Int>]] = []
+        var types: [Int] = []
+        var current: [Range<Int>] = []
+        var hasPicture = false
+        for unit in nalUnits(in: bytes) {
+            let code = bytes[unit.lowerBound]
+            if hasPicture, code == 0xB3 || code == 0xB8 || code == 0x00 {
+                groups.append(current)
+                current = []
+                hasPicture = false
+            }
+            current.append(unit)
+            if code == 0x00 {
+                hasPicture = true
+                // temporal_reference (10 bits), picture_coding_type (3 bits).
+                types.append(unit.count > 2 ? Int(bytes[unit.lowerBound + 2] >> 3) & 0x07 : 0)
+            }
+        }
+        if hasPicture { groups.append(current) }
+        var display = [Int](repeating: 0, count: groups.count)
+        var next = 0
+        var anchor: Int?
+        for (index, type) in types.enumerated() {
+            if type == 3 {
+                display[index] = next
+                next += 1
+            } else {
+                if let anchor { display[anchor] = next; next += 1 }
+                anchor = index
+            }
+        }
+        if let anchor { display[anchor] = next }
+        return groups.enumerated().map { index, group in
+            var unit = AccessUnit(nalUnits: group, isRandomAccess: index == 0, pictureOrderCount: nil, displayIndex: display[index])
+            unit.isRecoveryPoint = index > 0 && types[index] == 1
+            return unit
+        }
     }
 
     /// The MPEG-2 sequence header (ISO/IEC 13818-2 6.2.2.1): size, and the
@@ -372,7 +517,7 @@ public struct DICOMVideoStream: Sendable {
             if bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1, bytes[index + 3] == 0xB3 {
                 var width = Int(bytes[index + 4]) << 4 | Int(bytes[index + 5]) >> 4
                 var height = (Int(bytes[index + 5]) & 0x0F) << 8 | Int(bytes[index + 6])
-                var profile = 0, chroma = 1
+                var profile = 0, chroma = 1, interlaced = false
                 // The sequence extension: profile and level, chroma format, size extensions.
                 var next = index + 8
                 while next + 6 < bytes.count {
@@ -380,6 +525,7 @@ public struct DICOMVideoStream: Sendable {
                         if bytes[next + 3] == 0xB5, bytes[next + 4] >> 4 == 1 {
                             profile = (Int(bytes[next + 4]) & 0x0F) << 4 | Int(bytes[next + 5]) >> 4
                             chroma = Int(bytes[next + 5] >> 1) & 0x03
+                            interlaced = bytes[next + 5] & 0x08 == 0
                             width |= (Int(bytes[next + 5]) & 0x01) << 13 | (Int(bytes[next + 6]) >> 7) << 12
                             height |= (Int(bytes[next + 6]) >> 5 & 0x03) << 12
                         }
@@ -387,7 +533,8 @@ public struct DICOMVideoStream: Sendable {
                     }
                     next += 1
                 }
-                return Parameters(width: width, height: height, profile: profile, level: nil, chromaFormat: chroma, bitDepth: 8)
+                return Parameters(width: width, height: height, profile: profile, level: nil, chromaFormat: chroma, bitDepth: 8,
+                                  isInterlaced: interlaced)
             }
             index += 1
         }
@@ -419,6 +566,9 @@ struct DICOMVideoBits {
     }
 
     var isAtEnd: Bool { position >= bytes.count * 8 }
+
+    /// The bits not read yet.
+    var bitsLeft: Int { bytes.count * 8 - position }
 
     mutating func bit() throws -> Int {
         guard position < bytes.count * 8 else { throw DICOMCodecError.corruptedData("parameter set shorter than its fields") }
@@ -466,28 +616,61 @@ struct PictureOrder {
     struct Sequence {
         var parameters: DICOMVideoStream.Parameters
         var separateColourPlane = false
+        var chromaArrayType = 1
         var log2MaxFrameNum = 4
         var pocType = 0
         var log2MaxPocLsb = 4
+        var deltaPicOrderAlwaysZero = false
+        var offsetForNonRefPic = 0
+        var offsetForTopToBottomField = 0
+        var offsetsForRefFrame: [Int] = []
         var frameMbsOnly = true
     }
-    /// What a picture parameter set says that slice headers need (HEVC).
+    /// What a picture parameter set says that slice headers need.
     struct Picture {
         var sequence: Int
         var dependentSlices = false
         var outputFlag = false
         var extraBits = 0
         var bottomFieldPocPresent = false
+        var redundantPicCountPresent = false
+        var referencesL0 = 0
+        var referencesL1 = 0
+        var weightedPrediction = false
+        var weightedBipredictionIdc = 0
+    }
+    /// What is known of a picture: whether it is an IDR picture, its picture order count…
+    struct Info {
+        var isIDR = false
+        var isReference = false
+        /// Decoding can start at it: a recovery point SEI before it, an HEVC CRA picture.
+        var isRecoveryPoint = false
+        /// memory_management_control_operation 5, or an HEVC BLA picture: the count starts again.
+        var resetsOrder = false
+        var count: Int?
+        var frameNum = 0
+        /// nil for a frame, else whether the field is the bottom one.
+        var bottomField: Bool?
     }
     private var sequences: [Int: Sequence] = [:]
     private var pictures: [Int: Picture] = [:]
     private(set) var parameters: DICOMVideoStream.Parameters?
     private var previousMsb = 0
     private var previousLsb = 0
+    private var previousFrameNumOffset = 0
+    private var previousFrameNum = 0
+    private var previousHadMMCO5 = false
+    /// A recovery point SEI read, for the next picture.
+    private var recoveryPoint = false
 
     init(codec: DICOMVideoStream.Codec) { self.codec = codec }
 
-    /// Reads a parameter set; other NAL units are ignored.
+    /// Whether a NAL unit type is read by ``read(_:)``: parameter sets and SEI.
+    func reads(_ type: Int) -> Bool {
+        codec == .hevc ? type == 33 || type == 34 : (6...8).contains(type)
+    }
+
+    /// Reads a parameter set or an SEI; other NAL units are ignored.
     mutating func read(_ unit: [UInt8]) {
         let type = DICOMVideoStream.nalUnitType(unit[0], codec: codec)
         if codec == .hevc {
@@ -503,18 +686,21 @@ struct PictureOrder {
                 parameters = parameters ?? sequence.parameters
             } else if type == 8, let (id, picture) = try? Self.avcPicture(unit) {
                 pictures[id] = picture
+            } else if type == 6, (try? Self.recoversAtOnce(unit)) == true {
+                recoveryPoint = true
             }
         }
     }
 
-    /// Whether the first slice of a picture makes it an IDR picture, and its picture order count.
-    mutating func picture(_ slice: [UInt8]) -> (isIDR: Bool, count: Int?) {
+    /// What the first slice of a picture says of it.
+    mutating func picture(_ slice: [UInt8]) -> Info {
         let type = DICOMVideoStream.nalUnitType(slice[0], codec: codec)
         if codec == .hevc {
             // IDR_W_RADL, IDR_N_LP; BLA_W_LP, BLA_W_RADL, BLA_N_LP reset the count too.
             let isIDR = type == 19 || type == 20
             let resets = isIDR || (16...18).contains(type)
-            guard let (lsb, maxLsb) = (try? hevcLsb(slice, type: type)) ?? nil else { return (isIDR, nil) }
+            var info = Info(isIDR: isIDR || resets, isReference: true, isRecoveryPoint: type == 21, resetsOrder: resets)
+            guard let (lsb, maxLsb) = (try? hevcLsb(slice, type: type)) ?? nil else { return info }
             let msb = resets ? 0 : Self.msb(lsb: lsb, maxLsb: maxLsb, previousMsb: previousMsb, previousLsb: previousLsb)
             // prevTid0Pic: TemporalId 0, not RADL, RASL nor a sub-layer non-reference picture.
             let temporalId = Int(slice[1] & 0x07) - 1
@@ -522,23 +708,10 @@ struct PictureOrder {
                 previousMsb = msb
                 previousLsb = lsb
             }
-            return (isIDR || resets, msb + lsb)
+            info.count = msb + lsb
+            return info
         }
-        let isIDR = type == 5
-        let isReference = slice[0] & 0x60 != 0
-        guard let (lsb, maxLsb, pocType) = (try? avcLsb(slice, isIDR: isIDR)) ?? nil else { return (isIDR, nil) }
-        // Types 1 and 2: decoding order is display order for type 2; type 1 is not derived.
-        guard pocType == 0 else { return (isIDR, nil) }
-        if isIDR {
-            previousMsb = 0
-            previousLsb = 0
-        }
-        let msb = isIDR ? 0 : Self.msb(lsb: lsb, maxLsb: maxLsb, previousMsb: previousMsb, previousLsb: previousLsb)
-        if isReference {
-            previousMsb = msb
-            previousLsb = lsb
-        }
-        return (isIDR, msb + lsb)
+        return avcPicture(slice, type: type)
     }
 
     /// PicOrderCntMsb (H.264 8-3, H.265 8-1).
@@ -549,6 +722,89 @@ struct PictureOrder {
     }
 
     // MARK: H.264
+
+    /// The picture order count of an H.264 picture (8.2.1): TopFieldOrderCnt
+    /// and BottomFieldOrderCnt by type 0 (8.2.1.1), 1 (8.2.1.2) or 2
+    /// (8.2.1.3), the least of those of a frame.
+    private mutating func avcPicture(_ slice: [UInt8], type: Int) -> Info {
+        let isIDR = type == 5
+        var info = Info(isIDR: isIDR, isReference: slice[0] & 0x60 != 0, isRecoveryPoint: recoveryPoint && !isIDR)
+        recoveryPoint = false
+        guard let header = (try? avcSliceHeader(slice, isIDR: isIDR, isReference: info.isReference)) ?? nil else { return info }
+        let sequence = header.sequence
+        info.frameNum = header.frameNum
+        info.bottomField = header.bottomField
+        var top: Int?, bottom: Int?
+        var msb = 0
+        switch sequence.pocType {
+        case 0:
+            if isIDR {
+                previousMsb = 0
+                previousLsb = 0
+            }
+            msb = isIDR ? 0 : Self.msb(lsb: header.lsb, maxLsb: 1 << sequence.log2MaxPocLsb, previousMsb: previousMsb,
+                                       previousLsb: previousLsb)
+            switch header.bottomField {
+            case nil:
+                top = msb + header.lsb
+                bottom = msb + header.lsb + header.deltaBottom
+            case false?: top = msb + header.lsb
+            case true?: bottom = msb + header.lsb
+            }
+        case 1, 2:
+            // FrameNumOffset: frame_num wraps around MaxFrameNum (8-6, 8-11).
+            let previousOffset = previousHadMMCO5 ? 0 : previousFrameNumOffset
+            let offset = isIDR ? 0 : previousFrameNum > header.frameNum ? previousOffset + (1 << sequence.log2MaxFrameNum) : previousOffset
+            previousFrameNumOffset = offset
+            if sequence.pocType == 1 {
+                // expectedPicOrderCnt from the cycle of reference frames (8-7 to 8-10).
+                let cycle = sequence.offsetsForRefFrame
+                var absolute = cycle.isEmpty ? 0 : offset + header.frameNum
+                if !info.isReference, absolute > 0 { absolute -= 1 }
+                var expected = 0
+                if absolute > 0 {
+                    let cycles = (absolute - 1) / cycle.count, inCycle = (absolute - 1) % cycle.count
+                    expected = cycles * cycle.reduce(0, +) + cycle[...inCycle].reduce(0, +)
+                }
+                if !info.isReference { expected += sequence.offsetForNonRefPic }
+                switch header.bottomField {
+                case nil:
+                    top = expected + header.delta.0
+                    bottom = expected + header.delta.0 + sequence.offsetForTopToBottomField + header.delta.1
+                case false?: top = expected + header.delta.0
+                case true?: bottom = expected + sequence.offsetForTopToBottomField + header.delta.0
+                }
+            } else {
+                // Output order is decoding order (8-12).
+                let count = isIDR ? 0 : 2 * (offset + header.frameNum) - (info.isReference ? 0 : 1)
+                if header.bottomField != true { top = count }
+                if header.bottomField != false { bottom = count }
+            }
+        default:
+            return info
+        }
+        let count = [top, bottom].compactMap { $0 }.min()
+        info.count = count
+        if header.resetsOrder {
+            // After memory_management_control_operation 5, the counts are
+            // taken from that of the picture (8.2.1): it is 0, and the
+            // pictures before it are shown before it.
+            info.resetsOrder = true
+            info.count = 0
+        }
+        if sequence.pocType == 0, info.isReference {
+            if header.resetsOrder {
+                previousMsb = 0
+                previousLsb = header.bottomField == true ? 0 : (top ?? 0) - (count ?? 0)
+            } else {
+                previousMsb = msb
+                previousLsb = header.lsb
+            }
+        }
+        previousHadMMCO5 = header.resetsOrder
+        previousFrameNum = header.resetsOrder ? 0 : header.frameNum
+        return info
+    }
 
     /// seq_parameter_set_data (H.264 7.3.2.1.1).
     static func avcSequence(_ unit: [UInt8]) throws -> (Int, Sequence) {
@@ -579,28 +835,32 @@ struct PictureOrder {
         var sequence = Sequence(parameters: DICOMVideoStream.Parameters(width: 0, height: 0, profile: profile, level: level,
                                                                         chromaFormat: chroma, bitDepth: depth))
         sequence.separateColourPlane = separate
+        sequence.chromaArrayType = separate ? 0 : chroma
         sequence.log2MaxFrameNum = try bits.unsigned() + 4
         sequence.pocType = try bits.unsigned()
         if sequence.pocType == 0 {
             sequence.log2MaxPocLsb = try bits.unsigned() + 4
         } else if sequence.pocType == 1 {
-            try bits.skip(1)
-            _ = try bits.signed()
-            _ = try bits.signed()
-            for _ in 0..<(try bits.unsigned()) { _ = try bits.signed() }
+            sequence.deltaPicOrderAlwaysZero = try bits.bit() == 1
+            sequence.offsetForNonRefPic = try bits.signed()
+            sequence.offsetForTopToBottomField = try bits.signed()
+            let cycle = try bits.unsigned()
+            guard cycle <= 255 else { throw DICOMCodecError.corruptedData("num_ref_frames_in_pic_order_cnt_cycle \(cycle)") }
+            for _ in 0..<cycle { sequence.offsetsForRefFrame.append(try bits.signed()) }
         }
         _ = try bits.unsigned()
         try bits.skip(1)
         let widthInMbs = try bits.unsigned() + 1
         let heightInMapUnits = try bits.unsigned() + 1
         sequence.frameMbsOnly = try bits.bit() == 1
-        if !sequence.frameMbsOnly { try bits.skip(1) }
+        var mbaff = false
+        if !sequence.frameMbsOnly { mbaff = try bits.bit() == 1 }
         try bits.skip(1)
         var width = widthInMbs * 16
         var height = heightInMapUnits * 16 * (sequence.frameMbsOnly ? 1 : 2)
         if try bits.bit() == 1 {
             // Cropping in chroma units (7-19 to 7-22).
-            let arrayType = separate ? 0 : chroma
+            let arrayType = sequence.chromaArrayType
             let cropX = arrayType == 0 ? 1 : (arrayType == 3 ? 1 : 2)
             let cropY = (arrayType == 0 ? 1 : (arrayType == 1 ? 2 : 1)) * (sequence.frameMbsOnly ? 1 : 2)
             let left = try bits.unsigned(), right = try bits.unsigned()
@@ -609,7 +869,8 @@ struct PictureOrder {
             height -= cropY * (top + bottom)
         }
         sequence.parameters = DICOMVideoStream.Parameters(width: width, height: height, profile: profile, level: level,
-                                                          chromaFormat: chroma, bitDepth: depth)
+                                                          chromaFormat: chroma, bitDepth: depth, isInterlaced: !sequence.frameMbsOnly,
+                                                          isMBAFF: mbaff, pictureOrderCountType: sequence.pocType)
         return (id, sequence)
     }
 
@@ -620,24 +881,154 @@ struct PictureOrder {
         var picture = Picture(sequence: try bits.unsigned())
         try bits.skip(1)
         picture.bottomFieldPocPresent = try bits.bit() == 1
+        // What follows is needed for memory_management_control_operation 5 only: a set cut short keeps its defaults.
+        try? avcPictureReferences(&bits, into: &picture)
         return (id, picture)
     }
 
-    /// pic_order_cnt_lsb of a slice header (H.264 7.3.3).
-    func avcLsb(_ slice: [UInt8], isIDR: Bool) throws -> (Int, Int, Int)? {
+    /// The fields of pic_parameter_set_rbsp after bottom_field_pic_order_in_frame_present_flag.
+    private static func avcPictureReferences(_ bits: inout DICOMVideoBits, into picture: inout Picture) throws {
+        let groups = try bits.unsigned() + 1
+        if groups > 1 {
+            // The slice group map (FMO).
+            switch try bits.unsigned() {
+            case 0: for _ in 0..<groups { _ = try bits.unsigned() }
+            case 2: for _ in 0..<(groups - 1) { _ = try bits.unsigned(); _ = try bits.unsigned() }
+            case 3, 4, 5:
+                try bits.skip(1)
+                _ = try bits.unsigned()
+            case 6:
+                let units = try bits.unsigned() + 1
+                let width = Int.bitWidth - (groups - 1).leadingZeroBitCount
+                try bits.skip(units * width)
+            default: break
+            }
+        }
+        picture.referencesL0 = try bits.unsigned()
+        picture.referencesL1 = try bits.unsigned()
+        picture.weightedPrediction = try bits.bit() == 1
+        picture.weightedBipredictionIdc = try bits.bits(2)
+        _ = try bits.signed()
+        _ = try bits.signed()
+        _ = try bits.signed()
+        try bits.skip(2)
+        picture.redundantPicCountPresent = try bits.bit() == 1
+    }
+
+    /// What a slice header (H.264 7.3.3) says of the picture order count.
+    struct SliceHeader {
+        let sequence: Sequence
+        var frameNum = 0
+        var bottomField: Bool?
+        var lsb = 0
+        var deltaBottom = 0
+        var delta = (0, 0)
+        /// memory_management_control_operation 5 in dec_ref_pic_marking.
+        var resetsOrder = false
+    }
+
+    /// The slice header of the first slice of a picture (H.264 7.3.3), up
+    /// to its dec_ref_pic_marking.
+    func avcSliceHeader(_ slice: [UInt8], isIDR: Bool, isReference: Bool) throws -> SliceHeader? {
         var bits = DICOMVideoBits(nalUnit: slice, headerLength: 1)
         _ = try bits.unsigned()
-        _ = try bits.unsigned()
+        let sliceType = try bits.unsigned() % 5
         guard let picture = pictures[try bits.unsigned()], let sequence = sequences[picture.sequence] else { return nil }
+        var header = SliceHeader(sequence: sequence)
         if sequence.separateColourPlane { try bits.skip(2) }
-        try bits.skip(sequence.log2MaxFrameNum)
-        if !sequence.frameMbsOnly, try bits.bit() == 1 {
-            // A field: its count is not that of a frame.
-            return nil
-        }
+        header.frameNum = try bits.bits(sequence.log2MaxFrameNum)
+        if !sequence.frameMbsOnly, try bits.bit() == 1 { header.bottomField = try bits.bit() == 1 }
         if isIDR { _ = try bits.unsigned() }
-        guard sequence.pocType == 0 else { return (0, 1, sequence.pocType) }
-        return (try bits.bits(sequence.log2MaxPocLsb), 1 << sequence.log2MaxPocLsb, 0)
+        if sequence.pocType == 0 {
+            header.lsb = try bits.bits(sequence.log2MaxPocLsb)
+            if picture.bottomFieldPocPresent, header.bottomField == nil { header.deltaBottom = try bits.signed() }
+        } else if sequence.pocType == 1, !sequence.deltaPicOrderAlwaysZero {
+            header.delta.0 = try bits.signed()
+            if picture.bottomFieldPocPresent, header.bottomField == nil { header.delta.1 = try bits.signed() }
+        }
+        // The rest is read for memory_management_control_operation 5 only: a header cut short is taken without it.
+        if isReference, !isIDR {
+            header.resetsOrder = (try? Self.avcResetsOrder(&bits, sliceType: sliceType, picture: picture, sequence: sequence)) ?? false
+        }
+        return header
+    }
+
+    /// Whether the dec_ref_pic_marking of a non-IDR reference picture holds
+    /// memory_management_control_operation 5, from after the picture order
+    /// count fields of its slice header (7.3.3, 7.3.3.1, 7.3.3.2, 7.3.3.3).
+    static func avcResetsOrder(_ bits: inout DICOMVideoBits, sliceType: Int, picture: Picture, sequence: Sequence) throws -> Bool {
+        let isB = sliceType == 1, isP = sliceType == 0 || sliceType == 3
+        if picture.redundantPicCountPresent { _ = try bits.unsigned() }
+        if isB { try bits.skip(1) }
+        var active = [picture.referencesL0, picture.referencesL1]
+        if isP || isB, try bits.bit() == 1 {
+            active[0] = try bits.unsigned()
+            if isB { active[1] = try bits.unsigned() }
+        }
+        guard active.allSatisfy({ $0 < 32 }) else { throw DICOMCodecError.corruptedData("num_ref_idx_active_minus1 above 31") }
+        let lists = isB ? 2 : (isP ? 1 : 0)
+        // ref_pic_list_modification.
+        for _ in 0..<lists {
+            guard try bits.bit() == 1 else { continue }
+            var operation = 0
+            repeat {
+                operation = try bits.unsigned()
+                guard operation <= 3 else { throw DICOMCodecError.corruptedData("modification_of_pic_nums_idc \(operation)") }
+                if operation != 3 { _ = try bits.unsigned() }
+            } while operation != 3
+        }
+        // pred_weight_table.
+        if (picture.weightedPrediction && isP) || (picture.weightedBipredictionIdc == 1 && isB) {
+            _ = try bits.unsigned()
+            let chroma = sequence.chromaArrayType != 0
+            if chroma { _ = try bits.unsigned() }
+            for list in 0..<lists {
+                for _ in 0...active[list] {
+                    if try bits.bit() == 1 {
+                        _ = try bits.signed()
+                        _ = try bits.signed()
+                    }
+                    if chroma, try bits.bit() == 1 {
+                        for _ in 0..<4 { _ = try bits.signed() }
+                    }
+                }
+            }
+        }
+        // dec_ref_pic_marking: adaptive_ref_pic_marking_mode_flag, then the operations until 0.
+        guard try bits.bit() == 1 else { return false }
+        while true {
+            switch try bits.unsigned() {
+            case 0: return false
+            case 5: return true
+            case 1, 2, 4, 6: _ = try bits.unsigned()
+            case 3:
+                _ = try bits.unsigned()
+                _ = try bits.unsigned()
+            default: throw DICOMCodecError.corruptedData("memory_management_control_operation above 6")
+            }
+        }
+    }
+
+    /// Whether an SEI NAL unit holds a recovery point (D.1.8) with
+    /// recovery_frame_cnt 0: the pictures shown from it on are exact.
+    static func recoversAtOnce(_ unit: [UInt8]) throws -> Bool {
+        var bits = DICOMVideoBits(nalUnit: unit, headerLength: 1)
+        // sei_message (7.3.2.3.1): payloadType and payloadSize as runs of 0xFF.
+        while bits.bitsLeft >= 16 {
+            var type = 0, size = 0, byte = 0xFF
+            while byte == 0xFF {
+                byte = try bits.bits(8)
+                type += byte
+            }
+            byte = 0xFF
+            while byte == 0xFF {
+                byte = try bits.bits(8)
+                size += byte
+            }
+            if type == 6 { return try bits.unsigned() == 0 }
+            try bits.skip(size * 8)
+        }
+        return false
     }
 
     // MARK: HEVC

@@ -16,6 +16,7 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
             put(0, length - 1)
             put(code, length)
         }
+        mutating func se(_ value: Int) { ue(value > 0 ? 2 * value - 1 : -2 * value) }
         /// rbsp_trailing_bits, then emulation prevention bytes inserted.
         func nal(_ header: [UInt8]) -> [UInt8] {
             var all = bits + [1]
@@ -82,10 +83,10 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
     }
 
     private static func dataSet(_ transferSyntax: String, fragments: [[UInt8]], frames: Int,
-                                photometric: String = "YBR_PARTIAL_420") -> DataSet {
+                                photometric: String = "YBR_PARTIAL_420", rows: Int = 44) -> DataSet {
         let dataset = DataSet()
         dataset.transferSyntax = TransferSyntax(transferSyntax)
-        _ = dataset.set(value: UInt16(44), forTagName: "Rows")
+        _ = dataset.set(value: UInt16(rows), forTagName: "Rows")
         _ = dataset.set(value: UInt16(64), forTagName: "Columns")
         _ = dataset.set(value: UInt16(3), forTagName: "SamplesPerPixel")
         _ = dataset.set(value: photometric, forTagName: "PhotometricInterpretation")
@@ -150,7 +151,7 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
         XCTAssertEqual(video.frameTime, 40)
         XCTAssertEqual(video.framesPerSecond, 25)
         XCTAssertEqual(video.parameters, DICOMVideoStream.Parameters(width: 64, height: 44, profile: 100, level: 41,
-                                                                     chromaFormat: 1, bitDepth: 8))
+                                                                     chromaFormat: 1, bitDepth: 8, pictureOrderCountType: 0))
         XCTAssertEqual(video.accessUnits.count, 6)
         XCTAssertEqual(video.accessUnits.map(\.isRandomAccess), [true, false, false, false, true, false])
         XCTAssertEqual(video.accessUnits.map(\.pictureOrderCount), [0, 6, 2, 4, 0, 2])
@@ -228,7 +229,8 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
         XCTAssertEqual(video.codec, .mpeg2)
         XCTAssertEqual(video.parameters, DICOMVideoStream.Parameters(width: 720, height: 576, profile: 0x48, level: nil,
                                                                      chromaFormat: 1, bitDepth: 8))
-        XCTAssertTrue(video.accessUnits.isEmpty)
+        XCTAssertEqual(video.accessUnits.count, 1)
+        XCTAssertEqual(video.accessUnits[0].nalUnits.map(video.nalUnitType), [0xB3, 0xB5, 0x00])
         // Two Fragments without the fragmentable Transfer Syntax, RGB, and a size other than Rows and Columns.
         XCTAssertEqual(video.deviations, [.fragments(2), .photometricInterpretation("RGB"),
                                           .size(width: 720, height: 576, columns: 64, rows: 44)])
@@ -269,5 +271,203 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
     func testANonVideoTransferSyntaxIsRefused() {
         let dataset = Self.dataSet("1.2.840.10008.1.2.4.50", fragments: [[0xFF, 0xD8]], frames: 1)
         XCTAssertThrowsError(try DICOMVideoStream(dataset: dataset))
+    }
+
+    // MARK: - Picture order count types 1 and 2, fields, MMCO 5, recovery points, MVC (#365)
+
+    private struct AVCStream {
+        var pocType = 0
+        var fields = false
+        var cycle: [Int] = [4]
+        var offsetForNonRef = -2
+        var bottomPresent = false
+
+        /// A Main profile SPS of 64 × 48 (64 × 64 with fields), 4 bits of frame_num and of pic_order_cnt_lsb.
+        func sequence() -> [UInt8] {
+            var bits = Bits()
+            bits.put(77, 8); bits.put(0, 8); bits.put(30, 8)
+            bits.ue(0)
+            bits.ue(0)  // log2_max_frame_num_minus4
+            bits.ue(pocType)
+            if pocType == 0 {
+                bits.ue(0)
+            } else if pocType == 1 {
+                bits.put(0, 1); bits.se(offsetForNonRef); bits.se(1); bits.ue(cycle.count)
+                for offset in cycle { bits.se(offset) }
+            }
+            bits.ue(2); bits.put(0, 1)
+            bits.ue(3); bits.ue(fields ? 1 : 2)
+            bits.put(fields ? 0 : 1, 1)
+            if fields { bits.put(0, 1) }
+            bits.put(1, 1); bits.put(0, 1); bits.put(0, 1)
+            return bits.nal([0x67])
+        }
+
+        /// A complete PPS: one slice group, one reference by default, no weighted prediction.
+        func picture() -> [UInt8] {
+            var bits = Bits()
+            bits.ue(0); bits.ue(0); bits.put(0, 1); bits.put(bottomPresent ? 1 : 0, 1); bits.ue(0)
+            bits.ue(0); bits.ue(0); bits.put(0, 1); bits.put(0, 2); bits.se(0); bits.se(0); bits.se(0)
+            bits.put(1, 1); bits.put(0, 1); bits.put(0, 1)
+            return bits.nal([0x68])
+        }
+
+        /// A slice header (7.3.3) up to dec_ref_pic_marking, then bytes standing for the slice data.
+        func slice(idr: Bool = false, reference: Bool = true, p: Bool = false, frameNum: Int, lsb: Int = 0, delta: Int = 0,
+                   bottom: Bool? = nil, resetsOrder: Bool = false) -> [UInt8] {
+            var bits = Bits()
+            bits.ue(0); bits.ue(p ? 5 : 7); bits.ue(0)
+            bits.put(frameNum, 4)
+            if fields {
+                bits.put(bottom == nil ? 0 : 1, 1)
+                if let bottom { bits.put(bottom ? 1 : 0, 1) }
+            }
+            if idr { bits.ue(0) }
+            if pocType == 0 {
+                bits.put(lsb, 4)
+                if bottomPresent, bottom == nil { bits.se(delta) }
+            } else if pocType == 1 {
+                bits.se(delta)
+                if bottomPresent, bottom == nil { bits.se(0) }
+            }
+            if p { bits.put(0, 1); bits.put(0, 1) }
+            if reference {
+                if idr {
+                    bits.put(0, 2)
+                } else if resetsOrder {
+                    bits.put(1, 1); bits.ue(5); bits.ue(0)
+                } else {
+                    bits.put(0, 1)
+                }
+            }
+            bits.se(0)
+            bits.put(0xAB, 8)
+            return bits.nal([(reference ? 0x60 : 0) | (idr ? 5 : 1)])
+        }
+    }
+
+    private static func video(_ units: [[UInt8]], frames: Int, rows: Int = 48) throws -> DICOMVideoStream {
+        try DICOMVideoStream(dataset: dataSet("1.2.840.10008.1.2.4.102", fragments: [annexB(units)], frames: frames, rows: rows))
+    }
+
+    func testPictureOrderCountType2FollowsDecodingOrderAcrossTheWrapOfFrameNum() throws {
+        let avc = AVCStream(pocType: 2)
+        // Reference pictures up to frame_num 15, then 0 again; a non-reference picture between.
+        var units = [avc.sequence(), avc.picture(), avc.slice(idr: true, frameNum: 0)]
+        for index in 1..<20 { units.append(avc.slice(reference: index != 5, frameNum: index % 16)) }
+        let video = try Self.video(units, frames: 20)
+        XCTAssertEqual(video.parameters?.pictureOrderCountType, 2)
+        XCTAssertEqual(video.parameters?.height, 48)
+        // 2 × (FrameNumOffset + frame_num), less 1 for the non-reference picture (8-12).
+        var expected = (0..<20).map { 2 * $0 }
+        expected[5] = 9
+        XCTAssertEqual(video.accessUnits.map(\.pictureOrderCount), expected)
+        XCTAssertEqual(video.accessUnits.map(\.displayIndex), Array(0..<20))
+        XCTAssertTrue(video.deviations.isEmpty, "\(video.deviations)")
+    }
+
+    func testPictureOrderCountType1FromTheCycleOfReferenceFrames() throws {
+        let avc = AVCStream(pocType: 1, cycle: [4], offsetForNonRef: -2)
+        // I0 P B P B: the non-reference pictures between the reference ones they follow.
+        let units = [avc.sequence(), avc.picture(), avc.slice(idr: true, frameNum: 0),
+                     avc.slice(frameNum: 1), avc.slice(reference: false, frameNum: 2),
+                     avc.slice(frameNum: 2), avc.slice(reference: false, frameNum: 3),
+                     avc.slice(frameNum: 3, delta: 1)]
+        let video = try Self.video(units, frames: 6)
+        XCTAssertEqual(video.parameters?.pictureOrderCountType, 1)
+        XCTAssertEqual(video.accessUnits.map(\.pictureOrderCount), [0, 4, 2, 8, 6, 13])
+        XCTAssertEqual(video.accessUnits.map(\.displayIndex), [0, 2, 1, 4, 3, 5])
+    }
+
+    func testFieldPairsAreOneFrameShownByTheLeastOfTheirCounts() throws {
+        let avc = AVCStream(pocType: 0, fields: true)
+        // An IDR pair, a reference pair shown last, a non-reference pair between, then a lone field.
+        let units = [avc.sequence(), avc.picture(),
+                     avc.slice(idr: true, frameNum: 0, lsb: 0, bottom: false), avc.slice(frameNum: 0, lsb: 1, bottom: true),
+                     avc.slice(frameNum: 1, lsb: 8, bottom: false), avc.slice(frameNum: 1, lsb: 9, bottom: true),
+                     avc.slice(reference: false, frameNum: 2, lsb: 5, bottom: true), avc.slice(reference: false, frameNum: 2, lsb: 4, bottom: false),
+                     avc.slice(frameNum: 2, lsb: 12, bottom: false)]
+        let video = try Self.video(units, frames: 4, rows: 64)
+        XCTAssertEqual(video.parameters?.isInterlaced, true)
+        XCTAssertEqual(video.parameters?.isMBAFF, false)
+        XCTAssertEqual(video.parameters?.height, 64)
+        XCTAssertTrue(video.hasFieldPictures)
+        XCTAssertEqual(video.accessUnits.map(\.structure), [.fieldPair, .fieldPair, .fieldPair, .field])
+        XCTAssertEqual(video.accessUnits.map(\.nalUnits.count), [4, 2, 2, 1])
+        XCTAssertEqual(video.accessUnits.map(\.pictureOrderCount), [0, 8, 4, 12])
+        XCTAssertEqual(video.accessUnits.map(\.displayIndex), [0, 2, 1, 3])
+        XCTAssertEqual(video.accessUnits.map(\.isRandomAccess), [true, false, false, false])
+        XCTAssertTrue(video.deviations.isEmpty, "\(video.deviations)")
+
+        // A frame of an interlaced sequence: its bottom field counted from delta_pic_order_cnt_bottom.
+        let frames = AVCStream(pocType: 0, fields: true, bottomPresent: true)
+        let coded = try Self.video([frames.sequence(), frames.picture(), frames.slice(idr: true, frameNum: 0, lsb: 2, delta: -2),
+                                    frames.slice(frameNum: 1, lsb: 6, delta: 1)], frames: 2, rows: 64)
+        XCTAssertEqual(coded.accessUnits.map(\.structure), [.frame, .frame])
+        XCTAssertEqual(coded.accessUnits.map(\.pictureOrderCount), [0, 6])
+    }
+
+    func testMemoryManagementOperation5StartsTheOrderAgain() throws {
+        let avc = AVCStream(pocType: 0)
+        // I0, then P with operation 5: counted 0, shown after the pictures before it, though its lsb is 8.
+        let units = [avc.sequence(), avc.picture(), avc.slice(idr: true, frameNum: 0, lsb: 0),
+                     avc.slice(p: true, frameNum: 1, lsb: 6),
+                     avc.slice(p: true, frameNum: 2, lsb: 8, resetsOrder: true),
+                     avc.slice(p: true, frameNum: 1, lsb: 4), avc.slice(reference: false, p: true, frameNum: 2, lsb: 2)]
+        let video = try Self.video(units, frames: 5)
+        XCTAssertEqual(video.accessUnits.map(\.pictureOrderCount), [0, 6, 0, 4, 2])
+        XCTAssertEqual(video.accessUnits.map(\.displayIndex), [0, 1, 2, 4, 3])
+
+        // Type 2: frame_num starts again from 0 after it, FrameNumOffset too.
+        let type2 = AVCStream(pocType: 2)
+        let again = try Self.video([type2.sequence(), type2.picture(), type2.slice(idr: true, frameNum: 0),
+                                    type2.slice(p: true, frameNum: 1), type2.slice(p: true, frameNum: 2, resetsOrder: true),
+                                    type2.slice(p: true, frameNum: 1)], frames: 4)
+        XCTAssertEqual(again.accessUnits.map(\.pictureOrderCount), [0, 2, 0, 2])
+        XCTAssertEqual(again.accessUnits.map(\.displayIndex), [0, 1, 2, 3])
+    }
+
+    func testRecoveryPointsAreEntryPointsForThePicturesShownFromThem() throws {
+        let avc = AVCStream(pocType: 0)
+        // SEI: recovery_point (payloadType 6, 1 byte), recovery_frame_cnt 0, exact_match 1, broken_link 0, changing_slice_group_idc 0.
+        var recovery = Bits()
+        recovery.put(6, 8); recovery.put(1, 8); recovery.ue(0); recovery.put(1, 1); recovery.put(0, 1); recovery.put(0, 2); recovery.put(1, 1)
+        recovery.put(0, 2)
+        // A count of 2: not an entry point.
+        var gradual = Bits()
+        gradual.put(6, 8); gradual.put(1, 8); gradual.ue(2); gradual.put(0, 5)
+        // Open GOPs: I0 P4 B2 | SEI I8 B6 P12 B10 | SEI(2) P14
+        let units = [avc.sequence(), avc.picture(), avc.slice(idr: true, frameNum: 0, lsb: 0),
+                     avc.slice(p: true, frameNum: 1, lsb: 4), avc.slice(reference: false, p: true, frameNum: 2, lsb: 2),
+                     recovery.nal([0x06]), avc.slice(frameNum: 2, lsb: 8), avc.slice(reference: false, p: true, frameNum: 3, lsb: 6),
+                     avc.slice(p: true, frameNum: 3, lsb: 12), avc.slice(reference: false, p: true, frameNum: 4, lsb: 10),
+                     gradual.nal([0x06]), avc.slice(p: true, frameNum: 4, lsb: 14)]
+        let video = try Self.video(units, frames: 8)
+        XCTAssertEqual(video.accessUnits.map(\.displayIndex), [0, 2, 1, 4, 3, 6, 5, 7])
+        XCTAssertEqual(video.accessUnits.map(\.isRecoveryPoint), [false, false, false, true, false, false, false, false])
+        XCTAssertEqual(video.entryPoints, [0, 3])
+        XCTAssertEqual(video.accessUnits[3].nalUnits.map(video.nalUnitType), [6, 1])
+        // The last picture is decoded from the recovery point, not from the start.
+        XCTAssertEqual(video.decodingRange(forDisplayIndex: 7)?.lowerBound, 3)
+        XCTAssertEqual(video.decodingRange(forDisplayIndex: 4)?.lowerBound, 3)
+        // B6, shown before I8, refers to P4: from the IDR picture.
+        XCTAssertEqual(video.decodingRange(forDisplayIndex: 3)?.lowerBound, 0)
+        XCTAssertTrue(video.isDecodable(displayIndex: 5, from: 3))
+        XCTAssertFalse(video.isDecodable(displayIndex: 3, from: 3))
+        XCTAssertTrue(video.isDecodable(displayIndex: 1, from: 0))
+    }
+
+    func testTheNonBaseViewsOfMVCAreReported() throws {
+        let avc = AVCStream(pocType: 2)
+        // A coded slice extension (type 20): svc_extension_flag 0, non_idr_flag, priority_id, view_id 1, …
+        let view: [UInt8] = [0x74, 0x40, 0x00, 0x40, 0x07, 0x88, 0x80]
+        // The prefix NAL unit of the base view (type 14) goes with its picture.
+        let prefix: [UInt8] = [0x6E, 0x40, 0x00, 0x00, 0x07]
+        let units = [avc.sequence(), avc.picture(), prefix, avc.slice(idr: true, frameNum: 0), view,
+                     prefix, avc.slice(frameNum: 1), view]
+        let video = try Self.video(units, frames: 2)
+        XCTAssertEqual(video.secondaryViews, [1])
+        XCTAssertEqual(video.accessUnits.count, 2)
+        XCTAssertEqual(video.accessUnits[1].nalUnits.map(video.nalUnitType), [14, 1, 20])
     }
 }
