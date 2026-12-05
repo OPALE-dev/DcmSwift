@@ -140,7 +140,7 @@ def compare(folder):
         except Exception as error:
             check(f"{name} as a volume", False, repr(error))
         units = mapping.MeasurementUnitsCodeSequence[0].CodeValue
-        check(f"{name} units", units in ("{SUVbw}g/ml", "Bq/mL"), units)
+        check(f"{name} units", units in ("g/ml{SUVbw}", "Bq/ml"), units)
 
     suv = [[slice * 10 + i * 0.25 - 1 for i in range(9)] for slice in range(3)]
     pm("map-float", suv, 1e-5)
