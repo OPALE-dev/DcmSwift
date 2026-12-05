@@ -108,10 +108,14 @@ public struct DICOMRenderingOptions: Equatable, Sendable {
     /// A channel of a color image shown alone as gray, 0 to 2: R, G or B,
     /// or Y, Cb or Cr when the conversion is skipped.
     public var channel: Int?
+    /// Shows the colors a grayscale image carries: its Supplemental Palette
+    /// where Pixel Presentation is COLOR or MIXED (PS3.3 C.7.6.19), and its
+    /// Enhanced Palette Color LUT (C.7.6.23). Off, the frames show in gray.
+    public var showsImageColors: Bool
 
     public init(voi: DICOMVOISelection = .automatic, honorsMonochrome1: Bool = true, inverts: Bool = false,
                 palette: DICOMColorPalette? = nil, stages: DICOMGrayscalePipeline.Stages = .all,
-                colorStages: DICOMColorPipeline.Stages = .all, channel: Int? = nil) {
+                colorStages: DICOMColorPipeline.Stages = .all, channel: Int? = nil, showsImageColors: Bool = true) {
         self.voi = voi
         self.honorsMonochrome1 = honorsMonochrome1
         self.inverts = inverts
@@ -119,6 +123,7 @@ public struct DICOMRenderingOptions: Equatable, Sendable {
         self.stages = stages
         self.colorStages = colorStages
         self.channel = channel
+        self.showsImageColors = showsImageColors
     }
 }
 
@@ -425,7 +430,63 @@ public struct DICOMImageRenderer {
         try description.limits.checkBuffer(count: inputs.count, bytesPerElement: 1)
         let pixels = pipeline.display(inputs, stages: options.stages)
         let gray = DICOMRenderedImage(width: description.columns, height: description.rows, format: .gray8, pixels: pixels)
-        return options.palette?.apply(to: gray) ?? gray
+        let shown = options.palette?.apply(to: gray) ?? gray
+        guard options.showsImageColors, description.sampleFormat == .integer else { return shown }
+        if let blended = try blendedFrame(frame) { return blended }
+        if let supplemental = try supplementalPalette(frame: frame) {
+            return supplemental.apply(to: shown, stored: try source.pixels.storedValues(frame: source.index))
+        }
+        return shown
+    }
+
+    // MARK: Colors of a grayscale image
+
+    /// The Supplemental Palette that colors a frame: the image has one and
+    /// the frame's Pixel Presentation is COLOR or MIXED.
+    public func supplementalPalette(frame: Int = 0) throws -> DICOMSupplementalPalette? {
+        guard DICOMPixelPresentation.of(scope, frame: frame)?.showsSupplementalColors == true else { return nil }
+        return try DICOMSupplementalPalette(scope: scope)
+    }
+
+    /// The Enhanced Palette Color LUT of the image, nil without one.
+    public func enhancedPalette() throws -> DICOMEnhancedPalette? {
+        try DICOMEnhancedPalette(scope: scope)
+    }
+
+    /// The frames blended with a frame through the Enhanced Palette Color
+    /// LUT, by path: nil when its Data Type does not go through a palette.
+    /// The n-th frame of a Data Type goes with the n-th of each other one.
+    public func blendedFrames(with frame: Int) throws -> [DICOMEnhancedPalette.DataPath: Int]? {
+        guard let palette = try enhancedPalette(), palette.blends,
+              let type = DICOMEnhancedPalette.dataType(of: scope, frame: frame),
+              let assignment = palette.assignment(of: type), assignment.path != .primaryPValues else { return nil }
+        var types: [String] = []
+        for index in 0..<description.numberOfFrames {
+            types.append(DICOMEnhancedPalette.dataType(of: scope, frame: index) ?? "")
+        }
+        let rank = types[..<frame].filter { $0 == type }.count
+        var frames: [DICOMEnhancedPalette.DataPath: Int] = [:]
+        for other in palette.assignments {
+            let matching = types.indices.filter { types[$0] == other.dataType }
+            if matching.indices.contains(rank) { frames[other.path] = matching[rank] }
+        }
+        return frames
+    }
+
+    /// A frame and those it goes with through the Enhanced Palette Color LUT, blended.
+    private func blendedFrame(_ frame: Int) throws -> DICOMRenderedImage? {
+        guard let palette = try enhancedPalette(), let frames = try blendedFrames(with: frame) else { return nil }
+        func input(_ path: DICOMEnhancedPalette.DataPath) throws -> (stored: [Int64], bitsMapped: Int?)? {
+            guard let index = frames[path] else { return nil }
+            let bits = palette.assignments.first { $0.path == path }?.bitsMapped
+            return (try storedValues(frame: index), bits)
+        }
+        let primary = try input(.primarySingle) ?? input(.primaryPValues)
+        let secondary = try input(.secondarySingle) ?? input(.secondaryHigh)
+        let low = frames[.secondarySingle] == nil ? try input(.secondaryLow) : nil
+        try description.limits.checkBuffer(count: description.pixelsPerFrame, bytesPerElement: 3)
+        return palette.blend(width: description.columns, height: description.rows, bitsStored: description.bitsStored,
+                             primary: primary, secondary: secondary, secondaryLow: low)
     }
 
     /// The color pipeline of a frame.
