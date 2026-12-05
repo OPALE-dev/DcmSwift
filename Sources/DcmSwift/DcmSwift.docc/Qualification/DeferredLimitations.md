@@ -333,6 +333,15 @@ conformance without that evidence.
   series is unknown is written in its box but left out of the Common
   Instance Reference Module. Defined terms other than those of the 2026d
   edition (layout types) are reported, not refused.
+- Volumetric Presentation States (PS3.3 A.80) are read and written as
+  objects; the library does not render them. Volumetric Graphic Annotation
+  (C.11.28) and the planar Graphic Annotation, Graphic Layer and Graphic
+  Group modules are counted, not read nor written. A VOI LUT Sequence of an
+  input is flagged, not read. Rendered Image Reference Sequence, Alternate
+  Content Description, Content Creator's Identification and the coded
+  anatomy and view of Presentation View Description are not read; the
+  writer leaves the anatomy and the view empty (Type 2). No independent
+  implementation was found to exchange these states with.
 - The view of a frame of a multi-frame breast image is read from the
   Functional Group that holds View Code Sequence, whichever macro it is,
   without checking that the IOD places it there; View Position is read at
