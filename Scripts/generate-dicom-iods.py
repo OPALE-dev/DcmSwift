@@ -90,11 +90,18 @@ def links(element: ET.Element | None) -> list[str]:
 
 
 def enumerated_values(cell: ET.Element) -> list[str] | None:
-    """The terms of an "Enumerated Values:" list in a description."""
+    """The terms of the "Enumerated Values:" lists in a description. Lists
+    titled "Enumerated Values if ..." hold under a condition: their terms are
+    joined, so that a Value allowed under one of them is accepted."""
+    terms: list[str] | None = None
     for variablelist in cell.iter(f"{DB}variablelist"):
         if text(variablelist.find(f"{DB}title")).startswith("Enumerated Values"):
-            return [text(entry.find(f"{DB}term")) for entry in variablelist.iter(f"{DB}varlistentry")]
-    return None
+            terms = terms or []
+            for entry in variablelist.iter(f"{DB}varlistentry"):
+                term = text(entry.find(f"{DB}term"))
+                if term not in terms:
+                    terms.append(term)
+    return terms
 
 
 def condition(description: str) -> str | None:
