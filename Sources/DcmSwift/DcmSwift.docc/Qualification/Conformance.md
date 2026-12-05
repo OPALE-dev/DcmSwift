@@ -408,6 +408,22 @@ and stored native. DCMTK's img2dcm gives the same Transfer Syntax and
 Photometric Interpretation for the same JPEG files, dcmdjpeg decodes
 DcmSwift's, and pydicom decodes the pixels of the source.
 
+## Whole slide microscopy (PS3.3 A.32.8, C.8.12.4)
+
+| Content | Support |
+| --- | --- |
+| Reading | <ul><li><code>DICOMSlideImage</code>: Image Type Value 3 (VOLUME, THUMBNAIL, LABEL, OVERVIEW), Total Pixel Matrix, tile size, Pyramid UID, Frame of Reference, Container Identifier, Pixel Spacing of the Pixel Measures macro or Imaged Volume Width and Height</li><li>TILED_FULL (C.7.6.17.3): columns, then rows, then Total Pixel Matrix Focal Planes, then optical paths; the focal planes at the shared Z Offset in Slide Coordinate System, Spacing Between Slices apart</li><li>TILED_SPARSE: each frame at the Column and Row Position In Total Image Pixel Matrix of its Plane Position (Slide), its focal plane by Z offset and its optical path by Optical Path Identification</li><li>Tiles of a region, at a focal plane and in an optical path</li><li><code>DICOMSlidePyramid</code>: the levels of a slide by Pyramid UID (else Frame of Reference, container and series), largest first, its labels and overviews; the level for a display scale; the spacing of each level</li><li><code>DICOMSlideTileReader</code>: a tile decoded on demand, its Fragments located by the Extended or Basic Offset Table, or its bytes in native Pixel Data, the rest of the Pixel Data left on disk</li></ul> |
+| Tolerance | Without Dimension Organization Type and Plane Positions, frames are read as TILED_FULL; a frame count that does not match the matrix, a frame without position, or an optical path missing from the Optical Path Sequence is reported in <code>issues</code> and read as far as it goes |
+| Not done | Making pyramids; concatenations; ICC Profiles of the optical paths applied to the tiles |
+
+## Microscopy Bulk Simple Annotations (PS3.3 A.87, C.37.1.2)
+
+| Content | Support |
+| --- | --- |
+| Reading | <ul><li><code>DICOMBulkAnnotations</code>: Annotation Coordinate Type (2D, 3D), Pixel Origin Interpretation (FRAME, VOLUME), Referenced Image Sequence with its frame, Frame of Reference, Content Label</li><li>Each item of the Annotation Group Sequence: number, UID, label, description, generation type, property category and type codes, Graphic Type (POINT, POLYLINE, POLYGON, ELLIPSE, RECTANGLE), Number of Annotations, optical paths and Z planes it applies to, Common ZCoordinate Value, Recommended Display CIELab Value</li><li>Point Coordinates Data (OF) or Double Point Coordinates Data (OD), two or three values a point, and the Long Primitive Point Index List (OL, from 1) decoded in one pass into flat arrays</li><li>Measurements Sequence: concept, units and Floating Point Values of every annotation, or of those of an Annotation Index List (from 1)</li><li>Bounding boxes of the annotations</li><li><code>DICOMSlidePyramid.placement(of:)</code>: 2D coordinates of any level or frame, and 3D coordinates through the Total Pixel Matrix Origin, Image Orientation (Slide) and Pixel Spacing, mapped to the pixels of the largest level</li></ul> |
+| Tolerance | A missing coordinate type is read as 2D, a missing pixel origin as VOLUME, an unknown graphic type as points; coordinate values short of a point, an index list out of order or of range, a count that differs from Number of Annotations, measurement values that do not match their annotations, and a group without coordinates are reported in <code>issues</code> and read as far as they go |
+| Not done | Making annotations; Z planes and optical paths are read, not used to filter |
+
 ## Waveforms (PS3.3 C.10.9)
 
 | Content | Support |
