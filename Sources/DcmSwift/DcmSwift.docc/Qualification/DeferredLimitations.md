@@ -334,6 +334,12 @@ conformance without that evidence.
   to frame, the first frame's included. SNOMED RT codes of older files are known for
   the views of CID 4014, the modifiers of CID 4015 by their SNOMED CT code
   or their meaning only.
+- A Stereometric Relationship (`DICOMStereometricRelationship`) is read, not
+  written, and checked against synthetic objects only. The Rows and Columns
+  of the two images of a pair, which C.8.18.2.1.1 requires equal, are not
+  compared: the images are not read. The center the Stereo Rotation turns
+  about is taken as the middle of the image (Columns / 2, Rows / 2), which
+  the Standard does not state more precisely.
 - Teeth of dental images (`DICOMTooth`, `DICOMDentalAnatomy`) are read, not
   validated: a code outside CID 4018, 4019 and 4025 is read by its scheme
   when its designator names ISO 3950, FDI or the Universal system, and else
