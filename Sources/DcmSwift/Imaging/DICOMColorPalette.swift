@@ -67,6 +67,9 @@ public struct DICOMColorPalette: Equatable, Sendable {
         case supplemental
         /// Tables given by the caller: a palette of practice, not of the standard.
         case custom
+        /// A Color Palette Storage instance (PS3.3 A.58) other than those of
+        /// PS3.6 annex B: its SOP Instance UID and Content Label.
+        case instance(uid: String, label: String?)
     }
 
     public let source: Source
@@ -140,6 +143,22 @@ public struct DICOMColorPalette: Equatable, Sendable {
         }
         source = .supplemental
         (red, green, blue) = (channels[0], channels[1], channels[2])
+    }
+
+    /// The palette of a Color Palette Storage instance (PS3.3 A.58, Palette
+    /// Color Lookup Table Module C.7.9): nil for another SOP Class; throws
+    /// when its tables cannot be read. One of PS3.6 annex B, by its SOP
+    /// Instance UID, keeps that source, its tables being those of the file.
+    public init?(paletteInstance dataset: DataSet) throws {
+        let scope = DICOMAttributeScope(dataset: dataset)
+        func text(_ keyword: String) -> String? { scope.strings(keyword).first.flatMap { $0.isEmpty ? nil : $0 } }
+        guard text("SOPClassUID") == DicomConstants.ColorPaletteStorage else { return nil }
+        guard let palette = try DICOMColorPalette(supplementalIn: dataset) else {
+            throw DICOMPixelDataError.missingAttribute("RedPaletteColorLookupTableDescriptor")
+        }
+        let uid = text("SOPInstanceUID") ?? ""
+        (red, green, blue) = (palette.red, palette.green, palette.blue)
+        source = WellKnown(rawValue: uid).map(Source.wellKnown) ?? .instance(uid: uid, label: text("ContentLabel"))
     }
 
     /// Colors a grayscale image; an RGB image is returned as is.

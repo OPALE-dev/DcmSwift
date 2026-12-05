@@ -118,6 +118,33 @@ final class DcmSwiftColorPaletteTests: XCTestCase {
         XCTAssertThrowsError(try DICOMColorPalette(supplementalIn: broken))
     }
 
+    func testColorPaletteInstancesAreRead() throws {
+        // A Color Palette Storage instance holding the tables of Hot Iron (PS3.3 A.58).
+        func instance(uid: String, label: String) -> DataSet {
+            let dataset = DataSet()
+            _ = dataset.set(value: DicomConstants.ColorPaletteStorage, forTagName: "SOPClassUID")
+            _ = dataset.set(value: uid, forTagName: "SOPInstanceUID")
+            _ = dataset.set(value: label, forTagName: "ContentLabel")
+            let hotIron = DICOMColorPalette(.hotIron)
+            for (color, entries) in [("Red", hotIron.red), ("Green", hotIron.green), ("Blue", hotIron.blue)] {
+                addElement("\(color)PaletteColorLookupTableDescriptor", vr: .US, value: [UInt16(256), 0, 8], to: dataset)
+                addElement("\(color)PaletteColorLookupTableData", vr: .OW, value: Data(entries), to: dataset)
+            }
+            return dataset
+        }
+        let known = try XCTUnwrap(try DICOMColorPalette(paletteInstance: instance(uid: DICOMColorPalette.WellKnown.hotIron.uid, label: "HOT_IRON")))
+        XCTAssertEqual(known, DICOMColorPalette(.hotIron))
+        let other = try XCTUnwrap(try DICOMColorPalette(paletteInstance: instance(uid: "2.25.1234", label: "MY_IRON")))
+        XCTAssertEqual(other.source, .instance(uid: "2.25.1234", label: "MY_IRON"))
+        XCTAssertEqual(other.red, DICOMColorPalette(.hotIron).red)
+
+        // Another SOP Class is not a palette; a palette without its tables is reported.
+        XCTAssertNil(try DICOMColorPalette(paletteInstance: makeImage(photometric: "MONOCHROME2", pixels: [0])))
+        let empty = DataSet()
+        _ = empty.set(value: DicomConstants.ColorPaletteStorage, forTagName: "SOPClassUID")
+        XCTAssertThrowsError(try DICOMColorPalette(paletteInstance: empty))
+    }
+
     // MARK: Fixtures
 
     private func makeImage(photometric: String, pixels: [UInt8], samples: Int = 1) -> DataSet {
