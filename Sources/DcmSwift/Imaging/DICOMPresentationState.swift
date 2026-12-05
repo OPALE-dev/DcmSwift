@@ -560,14 +560,14 @@ private extension String {
 }
 
 extension DICOMAttributeScope {
-    /// Every value of a numeric attribute, binary (US, SS, UL, SL, FL, FD) or text (IS, DS).
+    /// Every value of a numeric attribute, binary (US, SS, UL, SL, FL, FD, OF, OD) or text (IS, DS).
     func numbers(_ keyword: String) -> [Double] {
         guard let element = element(keyword) else { return [] }
         let size: Int
         switch element.vr {
         case .US, .SS: size = 2
-        case .UL, .SL, .FL: size = 4
-        case .FD: size = 8
+        case .UL, .SL, .FL, .OF: size = 4
+        case .FD, .OD: size = 8
         default: return doubles(keyword) ?? []
         }
         guard let data = try? element.loadData() else { return [] }
@@ -581,7 +581,7 @@ extension DICOMAttributeScope {
             case .SS: return Double(Int16(truncatingIfNeeded: raw))
             case .UL: return Double(raw)
             case .SL: return Double(Int32(truncatingIfNeeded: raw))
-            case .FL: return Double(Float(bitPattern: UInt32(truncatingIfNeeded: raw)))
+            case .FL, .OF: return Double(Float(bitPattern: UInt32(truncatingIfNeeded: raw)))
             default: return Double(bitPattern: raw)
             }
         }
