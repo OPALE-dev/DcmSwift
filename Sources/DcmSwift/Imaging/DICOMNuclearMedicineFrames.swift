@@ -8,9 +8,12 @@
 //  interval, time slot, slice, angular view or time slice; Image Type value
 //  3 (C.8.4.9) says which vectors the image has and how its frames follow one
 //  another. The Energy Window, Detector, Rotation and Phase Information
-//  Sequences (C.8.4.10 to C.8.4.14) say what an index stands for. A vector missing or
-//  inconsistent is reported, not corrected: the frames are decomposed as far
-//  as their vectors go.
+//  Sequences (C.8.4.10 to C.8.4.14) say what an index stands for, and the
+//  Gated Information Sequence (C.8.4.13) its R-R intervals, their window of
+//  beats and its time slots. The time of a frame of a DYNAMIC image follows
+//  from its phase, that of a gated one from its time slot, for curves of
+//  their values over time. A vector missing or inconsistent is reported, not
+//  corrected: the frames are decomposed as far as their vectors go.
 //
 
 import Foundation
@@ -162,6 +165,38 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         public let frameDuration: Double?
         /// Number of Frames in Phase (0054,0033).
         public let frames: Int?
+        /// Pause Between Frames (0054,0038), in milliseconds: the time between two frames of the phase.
+        public var pause: Double? = nil
+    }
+
+    /// An Item of the Data Information Sequence (0054,0063), PS3.3 C.8.4.13: the beats of an R-R interval, for
+    /// the sum of all angular views or for one of them (GATED TOMO).
+    public struct GatedData: Sendable, Equatable {
+        /// Frame Time (0018,1063), the nominal time of a frame, and Nominal Interval (0018,1062), in milliseconds.
+        public let frameTime: Double?
+        public let nominalInterval: Double?
+        /// Low and High R-R Value (0018,1081), (0018,1082), in milliseconds.
+        public let lowRR: Double?
+        public let highRR: Double?
+        /// Intervals Acquired (0018,1083) and Intervals Rejected (0018,1084): the beats accepted and rejected.
+        public let intervalsAcquired: Int?
+        public let intervalsRejected: Int?
+        /// Time Slot Time (0054,0073) of each Item of Time Slot Information Sequence (0054,0072), in milliseconds:
+        /// the time the time slot accumulated events; nil where an Item has none.
+        public let timeSlotTimes: [Double?]
+        /// Beat Rejection Flag (0018,1080), Skip Beats (0018,1086), the beats skipped after a rejected one, and
+        /// Heart Rate (0018,1088), in beats per minute.
+        public var beatRejection: String? = nil
+        public var skipBeats: Int? = nil
+        public var heartRate: Int? = nil
+    }
+
+    /// An Item of the Gated Information Sequence (0054,0062), PS3.3 C.8.4.13: an R-R interval.
+    public struct GatedInterval: Sendable, Equatable {
+        /// Trigger Time (0018,1060), in milliseconds, and Cardiac Framing Type (0018,1064).
+        public let triggerTime: Double?
+        public let framingType: String?
+        public let data: [GatedData]
     }
 
     /// What keeps the frames from being decomposed as their Image Type says.
@@ -206,6 +241,8 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
     public let energyWindows: [EnergyWindow]
     public let rotations: [Rotation]
     public let phases: [Phase]
+    /// The R-R intervals of a gated image, in the order of the R-R Interval Vector.
+    public let gatedIntervals: [GatedInterval]
     /// Spacing Between Slices (0018,0088), else Slice Thickness (0018,0050), in millimeters.
     public let sliceSpacing: Double?
     /// The plane of the image at the top level, when written there.
@@ -289,7 +326,19 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
         }
         phases = items("PhaseInformationSequence").map { item in
             Phase(delay: item.doubles("PhaseDelay")?.first, frameDuration: item.doubles("ActualFrameDuration")?.first,
-                  frames: item.integer("NumberOfFramesInPhase"))
+                  frames: item.integer("NumberOfFramesInPhase"), pause: item.doubles("PauseBetweenFrames")?.first)
+        }
+        gatedIntervals = items("GatedInformationSequence").map { item in
+            GatedInterval(triggerTime: item.doubles("TriggerTime")?.first, framingType: text(item, "CardiacFramingType"),
+                          data: item.items("DataInformationSequence").map { data in
+                let data = DICOMAttributeScope(item: data)
+                return GatedData(frameTime: data.doubles("FrameTime")?.first, nominalInterval: data.doubles("NominalInterval")?.first,
+                                 lowRR: data.doubles("LowRRValue")?.first, highRR: data.doubles("HighRRValue")?.first,
+                                 intervalsAcquired: data.integer("IntervalsAcquired"), intervalsRejected: data.integer("IntervalsRejected"),
+                                 timeSlotTimes: data.items("TimeSlotInformationSequence").map { DICOMAttributeScope(item: $0).doubles("TimeSlotTime")?.first },
+                                 beatRejection: text(data, "BeatRejectionFlag")?.uppercased(), skipBeats: data.integer("SkipBeats"),
+                                 heartRate: data.integer("HeartRate"))
+            })
         }
         sliceSpacing = (scope.doubles("SpacingBetweenSlices") ?? scope.doubles("SliceThickness"))?.first.flatMap { $0 > 0 ? $0 : nil }
         plane = scope.doubles("ImagePositionPatient").flatMap { position in
@@ -328,6 +377,99 @@ public struct DICOMNuclearMedicineFrames: Sendable, Equatable {
             }
             // A kind whose frames do not follow one another: each frame a stack of its own.
             return stacked.isEmpty ? ordered.map { (key, [$0]) } : [(key, ordered)]
+        }
+    }
+
+    // MARK: - Time
+
+    /// When a frame was acquired, in milliseconds.
+    public struct Timing: Sendable, Equatable {
+        /// From the start of the acquisition (DYNAMIC) or of the cardiac cycle, at the trigger (gated), to the
+        /// start of the frame.
+        public let start: Double
+        /// What the frame spans: its Actual Frame Duration, or the Frame Time of a time slot.
+        public let duration: Double
+        /// The time the frame accumulated events: its duration for DYNAMIC; for a time slot its Time Slot Time,
+        /// else Frame Time × Intervals Acquired, approximately the same; nil without either.
+        public let acquired: Double?
+
+        /// The middle of the frame, where a curve places its value.
+        public var middle: Double { start + duration / 2 }
+    }
+
+    /// The R-R interval and the time slot of a frame of a gated image (PS3.3 C.8.4.13), and what the file says of them.
+    public struct Gate: Sendable, Equatable {
+        /// From 1.
+        public let rrInterval: Int
+        public let timeSlot: Int
+        /// The Gated Information Item of its R-R interval, when written.
+        public let interval: GatedInterval?
+        /// Its Data Information Item: of its angular view for GATED TOMO when there is one a view, else the first.
+        public let data: GatedData?
+
+        /// Time Slot Time (0054,0073) of its time slot, in milliseconds, when written.
+        public var timeSlotTime: Double? {
+            guard let times = data?.timeSlotTimes, times.indices.contains(timeSlot - 1) else { return nil }
+            return times[timeSlot - 1]
+        }
+    }
+
+    /// The R-R interval and time slot of a frame of a GATED, GATED TOMO or RECON GATED TOMO image; nil for
+    /// another kind.
+    ///
+    /// - Parameter frame: the frame, from 0.
+    public func gate(frame: Int) -> Gate? {
+        guard [.gated, .gatedTomo, .reconGatedTomo].contains(kind), frames.indices.contains(frame) else { return nil }
+        let indices = frames[frame]
+        let rr = indices[.rrInterval] ?? 1, slot = indices[.timeSlot] ?? 1
+        let interval = gatedIntervals.indices.contains(rr - 1) ? gatedIntervals[rr - 1] : nil
+        let data = interval.flatMap { interval -> GatedData? in
+            let view = kind == .gatedTomo && interval.data.count > 1 ? (indices[.angularView] ?? 1) : 1
+            return interval.data.indices.contains(view - 1) ? interval.data[view - 1] : nil
+        }
+        return Gate(rrInterval: rr, timeSlot: slot, interval: interval, data: data)
+    }
+
+    /// When a frame was acquired, for a curve of its values over time; nil for a kind whose frames do not
+    /// follow one another in time, or without what places the frame.
+    ///
+    /// DYNAMIC (C.8.4.14): each phase starts Phase Delay (0054,0036) after the end of the previous one, or after
+    /// the start of the acquisition; its frames last Actual Frame Duration (0018,1242), Pause Between Frames
+    /// (0054,0038) apart. A frame is placed by its Time Slice Vector, else by its rank among the frames of its
+    /// phase; an absent delay or pause counts as 0, an earlier phase without its duration or its Number of
+    /// Frames in Phase (0054,0033) places nothing after it.
+    ///
+    /// Gated (C.8.4.13): a time slot starts (slot − 1) × Frame Time (0018,1063) after the trigger and lasts Frame
+    /// Time; the time it accumulated events is its Time Slot Time (0054,0073), else Frame Time × Intervals
+    /// Acquired (0018,1083).
+    ///
+    /// - Parameter frame: the frame, from 0.
+    public func timing(frame: Int) -> Timing? {
+        guard frames.indices.contains(frame) else { return nil }
+        let positive = { (value: Double?) in value.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } }
+        let zeroOrMore = { (value: Double?) in value.flatMap { $0 >= 0 && $0.isFinite ? $0 : nil } ?? 0 }
+        switch kind {
+        case .dynamic:
+            let phase = frames[frame][.phase] ?? 1
+            guard phases.indices.contains(phase - 1), let duration = positive(phases[phase - 1].frameDuration) else { return nil }
+            var start = 0.0
+            for earlier in phases.prefix(phase - 1) {
+                guard let length = positive(earlier.frameDuration), let count = earlier.frames, count > 0 else { return nil }
+                start += zeroOrMore(earlier.delay) + Double(count) * length + Double(count - 1) * zeroOrMore(earlier.pause)
+            }
+            let current = phases[phase - 1]
+            let rank = frames[frame][.timeSlice]
+                ?? (frames.prefix(frame + 1).filter { ($0[.phase] ?? 1) == phase }.count)
+            guard rank >= 1 else { return nil }
+            start += zeroOrMore(current.delay) + Double(rank - 1) * (duration + zeroOrMore(current.pause))
+            return Timing(start: start, duration: duration, acquired: duration)
+        case .gated, .gatedTomo, .reconGatedTomo:
+            guard let gate = gate(frame: frame), let frameTime = positive(gate.data?.frameTime) else { return nil }
+            let beats = gate.data?.intervalsAcquired.flatMap { $0 > 0 ? Double($0) : nil }
+            let acquired = positive(gate.timeSlotTime) ?? beats.map { $0 * frameTime }
+            return Timing(start: Double(gate.timeSlot - 1) * frameTime, duration: frameTime, acquired: acquired)
+        case .staticImage, .wholeBody, .tomo, .reconTomo:
+            return nil
         }
     }
 
