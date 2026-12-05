@@ -508,10 +508,17 @@ MDC_ECG_WAVC_RWAVE), not by a context group.
 ### Video streams
 
 `DICOMVideoStream` reads the stream, it does not decode it. The display order
-of H.264 pictures is derived for picture order count type 0 only; types 1 and
-2, and field pictures, keep the decoding order. A picture is split from the
-next by its first slice (first_mb_in_slice or first_slice_segment_in_pic_flag
-set), which arbitrary slice order would defeat. Random access points are IDR
-and BLA pictures: a stream whose only IDR picture is the first is decoded from
-its start. The non-base views of MVC (Stereo High, .106) are left in the
-stream. MPEG-2 pictures are not split.
+of H.264 pictures is derived for the three picture order count types, with
+memory_management_control_operation 5; a picture whose slice header cannot be
+read keeps its decoding order. A picture is split from the next by its first
+slice (first_mb_in_slice or first_slice_segment_in_pic_flag set), which
+arbitrary slice order would defeat, and redundant coded pictures are taken as
+pictures. Two H.264 field pictures of opposite parity and the same frame_num
+are one access unit, a frame for the platform decoder, which weaves them;
+they are not shown as two pictures (bob), and HEVC field coding
+(field_seq_flag) is not recognized. Decoding starts at IDR and BLA pictures,
+at H.264 recovery points whose recovery_frame_cnt is 0 and at HEVC CRA
+pictures; a gradual decoding refresh (recovery_frame_cnt above 0) and a
+non-IDR I picture without recovery point SEI are not entry points. The
+non-base views of MVC (Stereo High, .106) are reported by their view_id and
+left in the stream. MPEG-2 pictures are not split.
