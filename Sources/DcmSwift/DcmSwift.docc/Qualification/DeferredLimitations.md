@@ -350,8 +350,12 @@ conformance without that evidence.
   does not apply Context Groups to other attributes.
 - Hanging Protocols (PS3.3 A.44) are read and written as objects, and
   matched: a definition against a study, the protocols ranked, the image
-  sets selected, the display sets filtered and sorted. Laying them out on
-  screens is left to the application. Anatomic Region Modifiers are not
+  sets selected, the display sets filtered and sorted; the standard
+  palette of a display set is resolved, and the tiles of a TILED image box
+  are given their order and their scroll step. Laying them out on screens
+  and drawing them is left to the application; a Pseudo-Color Palette
+  Instance Reference to a palette that is not a standard one is not
+  resolved. Anatomic Region Modifiers are not
   compared; Body Part Examined stands for an anatomic region through a
   short table of PS3.16 Annex L codes and the code meaning; abstract prior
   codes are read by their meaning; the order of the ranking (priors that

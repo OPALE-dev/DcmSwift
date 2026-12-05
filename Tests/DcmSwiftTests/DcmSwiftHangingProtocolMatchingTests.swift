@@ -149,4 +149,37 @@ final class DcmSwiftHangingProtocolMatchingTests: XCTestCase {
         XCTAssertFalse(Selection.abstractPrior(start: 1, end: 1).selects(prior: nil, of: 3))
         XCTAssertTrue(Selection.abstractPriorCode(DICOMCode("X", scheme: "DCM", meaning: "Oldest prior")).selects(prior: 2, of: 2))
     }
+
+    func testDisplaySetPaletteAndTiledBoxes() {
+        // The palette by the reference to a standard one, else by the Content Label of the type.
+        var set = HP.DisplaySet(number: 1, imageSetNumber: 1, imageBoxes: [], pseudoColorType: "hot_iron")
+        XCTAssertEqual(set.wellKnownPalette, .hotIron)
+        set.pseudoColorPalette = HP.InstanceReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.39.1", sopInstanceUID: "1.2.840.10008.1.5.2")
+        XCTAssertEqual(set.wellKnownPalette, .pet)
+        set.pseudoColorPalette = HP.InstanceReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.39.1", sopInstanceUID: "2.25.1")
+        set.pseudoColorType = "SOMETHING_ELSE"
+        XCTAssertNil(set.wellKnownPalette)
+        XCTAssertNil(HP.DisplaySet(number: 1, imageSetNumber: 1, imageBoxes: []).wellKnownPalette)
+
+        // A box of 3 columns and 2 rows, scrolled by row: the images fill the rows.
+        var box = HP.ImageBox(number: 1, layoutType: "TILED", tileColumns: 3, tileRows: 2, scrollDirection: .vertical,
+                              smallScrollType: .rowColumn, smallScrollAmount: 1, largeScrollType: .page, largeScrollAmount: 1)
+        XCTAssertTrue(box.isTiled)
+        XCTAssertTrue(box.tileGrid == (3, 2))
+        XCTAssertTrue(box.tile(ofRank: 4)! == (1, 1))
+        XCTAssertNil(box.tile(ofRank: 6))
+        XCTAssertEqual(box.scrollStep(), 3)
+        XCTAssertEqual(box.scrollStep(large: true), 6)
+        XCTAssertEqual(box.scrollStep(mixedTiles: true), 1)
+        // Scrolled by column: the images fill the columns.
+        box.scrollDirection = .horizontal
+        XCTAssertTrue(box.tile(ofRank: 4)! == (2, 0))
+        XCTAssertEqual(box.scrollStep(), 2)
+        box.smallScrollType = nil
+        XCTAssertNil(box.scrollStep())
+        // Another layout: one tile, one image a step.
+        let stack = HP.ImageBox(number: 1)
+        XCTAssertTrue(stack.tileGrid == (1, 1))
+        XCTAssertEqual(stack.scrollStep(), 1)
+    }
 }
