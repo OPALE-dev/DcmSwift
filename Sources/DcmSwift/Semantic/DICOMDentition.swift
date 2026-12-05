@@ -262,6 +262,39 @@ public struct DICOMDentalAnatomy: Sendable, Equatable {
         teeth = found.sorted()
     }
 
+    /// A jaw, and its codes of PS3.16: as the anatomic region of an image (CID 4016, 4028) and as its dental arch
+    /// (CID 4061), such as the Finding Site and the Finding of a curve drawn along it.
+    public enum Jaw: String, Sendable, CaseIterable {
+        case maxilla, mandible
+
+        /// Maxilla (SCT 70925003) or Mandible (SCT 91609006): CID 4016, 4028, 4031.
+        public var region: DICOMCode {
+            switch self {
+            case .maxilla: DICOMCode("70925003", scheme: "SCT", meaning: "Maxilla")
+            case .mandible: DICOMCode("91609006", scheme: "SCT", meaning: "Mandible")
+            }
+        }
+
+        /// Maxillary dental arch (SCT 39481002) or Mandibular dental arch (SCT 88176008): CID 4061.
+        public var arch: DICOMCode {
+            switch self {
+            case .maxilla: DICOMCode("39481002", scheme: "SCT", meaning: "Maxillary dental arch")
+            case .mandible: DICOMCode("88176008", scheme: "SCT", meaning: "Mandibular dental arch")
+            }
+        }
+
+        /// The jaw of a code of its region or of its arch: by its SNOMED value (SCT or SRT), else by the words of its
+        /// Code Meaning; nil for any other.
+        public init?(code: DICOMCode) {
+            if ["SCT", "SRT", "SNM3"].contains(code.scheme.uppercased()) {
+                if ["70925003", "39481002"].contains(code.value) { self = .maxilla; return }
+                if ["91609006", "88176008"].contains(code.value) { self = .mandible; return }
+            }
+            let meaning = code.meaning.lowercased()
+            if meaning.contains("maxilla") { self = .maxilla } else if meaning.contains("mandib") { self = .mandible } else { return nil }
+        }
+    }
+
     /// Whether the image is of the upper jaw, the lower one, or both, by its regions: Maxilla, Mandible, or the
     /// jaws, the teeth or the mouth as a whole; nil when no region says.
     public var jaws: (upper: Bool, lower: Bool)? {
@@ -269,8 +302,8 @@ public struct DICOMDentalAnatomy: Sendable, Equatable {
         for region in regions {
             let meaning = region.meaning.lowercased()
             switch region.value {
-            case "70925003": upper = true
-            case "91609006": lower = true
+            case Jaw.maxilla.region.value: upper = true
+            case Jaw.mandible.region.value: lower = true
             case "661005", "28035005", "123851003": upper = true; lower = true
             default:
                 if meaning.contains("maxilla") { upper = true }
