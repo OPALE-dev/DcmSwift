@@ -579,7 +579,9 @@ next by its first slice (first_mb_in_slice or first_slice_segment_in_pic_flag
 set), which arbitrary slice order would defeat. Random access points are IDR
 and BLA pictures: a stream whose only IDR picture is the first is decoded from
 its start. The non-base views of MVC (Stereo High, .106) are left in the
-stream. MPEG-2 pictures are not split.
+stream. MPEG-2 pictures are not split. The profile checked against the
+Transfer Syntax is profile_idc: the constraint flags are not read, so a
+Baseline stream that is not Constrained Baseline passes under High Profile.
 
 ### Whole slide microscopy
 
