@@ -195,4 +195,46 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         let missing = try await index.identifiers(in: .unifiedProcedureSteps, metadata: "missing")
         XCTAssertEqual(missing["s3"], "")
     }
+
+    /// Thousands of entries leave together, with the rows that index their UIDs and values.
+    func testDeletesManyDocumentsTogether() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-sqlite-\(UUID().uuidString).db").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let index = try DICOMSQLiteArchiveIndex(path: path)
+        let uids = (0..<5_000).map { "2.25.8.\($0)" }
+        for uid in uids {
+            try await index.save(DICOMArchiveDocument(id: uid, attributes: [
+                "00080018": ["vr": "UI", "Value": [uid]],
+                "00080060": ["vr": "CS", "Value": ["CT"]],
+            ], metadata: ["location": "/\(uid).dcm"]), in: .instances)
+        }
+        let start = Date()
+        let removed = try await index.delete(Array(uids.prefix(4_500)) + ["2.25.8.missing"], from: .instances)
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(removed, 4_500)
+        let left = try await index.identifiers(in: .instances, metadata: "location")
+        XCTAssertEqual(Set(left.keys), Set(uids.suffix(500)))
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &handle), SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        for table in ["archive_uids", "archive_values"] {
+            var statement: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT count(DISTINCT id) FROM \(table)", -1, &statement, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+            XCTAssertEqual(sqlite3_column_int64(statement, 0), 500, table)
+            sqlite3_finalize(statement)
+        }
+        // One transaction: well under the time of one commit per entry.
+        XCTAssertLessThan(elapsed, 2, "\(elapsed) s")
+
+        // Through the archive, the files kept.
+        let archive = DICOMArchive(index: index, store: DICOMFileInstanceStore(directory: FileManager.default.temporaryDirectory))
+        let gone = try await archive.remove(Array(uids.suffix(500)), keepingFiles: true)
+        XCTAssertEqual(gone, 500)
+        let empty = try await index.identifiers(in: .instances, metadata: "location")
+        XCTAssertTrue(empty.isEmpty)
+    }
 }

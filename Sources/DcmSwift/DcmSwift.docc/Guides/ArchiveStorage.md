@@ -65,6 +65,11 @@ succeeds only when the stored version is the one read, and stores the next
 one; services that change state, such as procedure steps, rely on it so that
 several servers can share an index.
 
+The `delete(_:from:)` of ``DICOMArchiveIndex`` taking identifiers removes several documents
+together; its default removes them one by one, and a database adapter, such
+as the SQLite one, removes them in one transaction. An application that
+deletes thousands of instances calls ``DICOMArchive/remove(_:keepingFiles:)``.
+
 ### Queries
 
 ``DICOMArchiveIndex/documents(in:matching:)`` receives a ``DICOMQuery``: the
