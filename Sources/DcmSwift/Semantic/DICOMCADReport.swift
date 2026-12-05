@@ -19,8 +19,14 @@ public struct DICOMSRModifier: Sendable, Equatable {
 /// findings, TID 4004 composite features) with their rendering intent
 /// (CID 6034), certainty, tracking, algorithm and geometry (TID 4021):
 /// coordinates on an image, the image found by value or by reference to the
-/// Image Library. What deviates is reported in `issues`, the report read as
-/// far as it goes. It does not make CAD reports.
+/// Image Library; SCOORD3D in a Frame of Reference, which breast
+/// tomosynthesis CAD writes outside TID 4021, kept as geometry in the
+/// patient. The properties of TID 4005 and 4007 to 4014 (shape, margins,
+/// calcification type and distribution, density, composition…) are kept as
+/// written, and so is the source of a finding restated from another report
+/// (TID 4022). SNOMED RT codes of older files are classified by value
+/// (DICOMLegacySNOMED). What deviates is reported in `issues`, the report
+/// read as far as it goes. It does not make CAD reports.
 public struct DICOMCADReport: Sendable {
     public enum Kind: String, Sendable { case mammography, chest }
 
@@ -49,13 +55,16 @@ public struct DICOMCADReport: Sendable {
     }
 
     /// A broad category of a finding type, to sort and filter findings: by the
-    /// SNOMED CT code of CID 6014 to 6017, else by the meaning of the code.
+    /// SNOMED CT code of CID 6014 to 6017, or the SNOMED RT code it replaced,
+    /// else by the meaning of the code.
     public enum Category: String, Sendable, CaseIterable {
         case mass, calcificationCluster, individualCalcification, architecturalDistortion, density, other
 
         /// The category of a finding type.
         /// - Parameter type: the value of a Single Image Finding or a Composite Feature.
         public init(type: DICOMCode) {
+            // The SNOMED RT code of older files by value; an SCT value written under SRT is taken as SCT.
+            let type = type.replacingLegacySNOMED
             switch (type.scheme == "SRT" ? "SCT" : type.scheme, type.value) {
             case ("SCT", "129788004"), ("SCT", "4147007"), ("DCM", "111459"), ("DCM", "111112"), ("DCM", "111113"): self = .mass
             case ("SCT", "129769006"): self = .calcificationCluster
@@ -81,12 +90,35 @@ public struct DICOMCADReport: Sendable {
         public var concept: DICOMCode?
         /// POINT, MULTIPOINT, POLYLINE, CIRCLE or ELLIPSE.
         public var graphicType: String
-        /// Column and row of each point, in pixels from the top left corner of the image (PS3.3 C.18.6.1.2).
+        /// Column and row of each point, in pixels from the top left corner of the image (PS3.3 C.18.6.1.2);
+        /// for SCOORD3D, x, y and z of each point in the patient, in millimeters (C.18.9.1.3).
         public var points: [Double]
         /// The image, with its frames: by value, or the IMAGE item of the Image Library referenced.
         public var image: DICOMSRReference?
         /// The content item identifier of the SCOORD (PS3.3 C.17.3.2.5).
         public var identifier: [Int] = []
+        /// The Frame of Reference of a SCOORD3D; nil for coordinates on an image.
+        public var frameOfReferenceUID: String? = nil
+
+        /// Whether its points are in the patient (SCOORD3D) rather than on an image.
+        public var isInPatient: Bool { frameOfReferenceUID != nil }
+    }
+
+    /// A property of a finding as written (TID 4005, 4007 to 4014): a code, a number or a text,
+    /// with the properties of the property nested below it.
+    public struct Property: Sendable, Equatable {
+        public enum Value: Sendable, Equatable {
+            case code(DICOMCode)
+            /// Numeric Value and Measurement Units; nil when the Numeric Value Qualifier tells why there is none.
+            case number(Double?, units: DICOMCode?)
+            case text(String)
+        }
+
+        /// Concept Name, such as (111009, DCM, "Calcification Type").
+        public var concept: DICOMCode
+        public var value: Value
+        /// 0 for a property of the finding, 1 for a property of that property, and so on.
+        public var depth: Int
     }
 
     /// A Single Image Finding (111059) or a Composite Feature (111015).
@@ -115,6 +147,13 @@ public struct DICOMCADReport: Sendable {
         public var trackingUID: String?
         /// The algorithm that found it, TID 4019.
         public var algorithm: Algorithm?
+        /// The properties of TID 4005, 4007 to 4014 and others, as written, depth first: shape, margins,
+        /// calcification type and distribution, density, breast composition… Those read above are left out.
+        public var properties: [Property] = []
+        /// Original Source (111040) of a finding restated from another report, TID 4022.
+        public var originalSource: DICOMSRReference?
+        /// The observers of a finding restated from another report, TID 4022 (TID 1001).
+        public var observers: [DICOMSRObserver] = []
 
         public var category: Category { Category(type: type) }
         /// Center (111010), TID 4021.
@@ -123,6 +162,10 @@ public struct DICOMCADReport: Sendable {
         public var outline: Location? { locations.first { $0.concept?.sameConcept(as: Codes.outline) == true } }
         /// The image the finding lies on: that of its center, else of its first coordinates.
         public var image: DICOMSRReference? { center?.image ?? locations.lazy.compactMap(\.image).first }
+        /// The Frame of Reference of its coordinates in the patient (SCOORD3D): of its center, else of the first.
+        public var frameOfReferenceUID: String? {
+            center?.frameOfReferenceUID ?? locations.lazy.compactMap(\.frameOfReferenceUID).first
+        }
     }
 
     /// An algorithm of the report: Algorithm Name (111001), Algorithm Version (111003).
@@ -170,6 +213,8 @@ public struct DICOMCADReport: Sendable {
         case unresolvedReference(item: [Int], target: [Int])
         /// Coordinates on an image that the Image Library does not list.
         case imageNotInLibrary(item: [Int], sopInstanceUID: String)
+        /// Coordinates in the patient (SCOORD3D), which TID 4021 does not have: read in their Frame of Reference.
+        case coordinatesInPatient(item: [Int], frameOfReferenceUID: String)
     }
 
     public enum Codes {
@@ -202,6 +247,8 @@ public struct DICOMCADReport: Sendable {
         public static let failedAnalyses = dcm("111024", "Failed Analyses")
         public static let detectionPerformed = dcm("111022", "Detection Performed")
         public static let analysisPerformed = dcm("111004", "Analysis Performed")
+        public static let algorithmParameters = dcm("111002", "Algorithm Parameters")
+        public static let originalSource = dcm("111040", "Original Source")
     }
 
     public var kind: Kind
@@ -304,6 +351,20 @@ public struct DICOMCADReport: Sendable {
             return nil
         }
         func location(of child: DICOMSRContentItem, _ identifier: [Int]) -> Location? {
+            if case .spatialCoordinates3D(let graphicType, let points, let frame) = child.value {
+                // Breast tomosynthesis CAD: points in the patient, in a Frame of Reference, three values each.
+                issues.append(.coordinatesInPatient(item: identifier, frameOfReferenceUID: frame))
+                let minimum = ["POINT": 3, "POLYLINE": 6, "POLYGON": 9, "ELLIPSE": 12, "ELLIPSOID": 18, "MULTIPOINT": 3][graphicType] ?? 3
+                if points.count % 3 != 0 || points.count < minimum || (graphicType == "POINT" && points.count != 3)
+                    || (graphicType == "ELLIPSE" && points.count != 12) || (graphicType == "ELLIPSOID" && points.count != 18) {
+                    issues.append(.unreadableGraphicData(item: identifier, graphicType: graphicType, count: points.count))
+                }
+                if child.conceptName?.sameConcept(as: Codes.center) == true, graphicType != "POINT" {
+                    issues.append(.centerNotAPoint(item: identifier, graphicType: graphicType))
+                }
+                return Location(concept: child.conceptName, graphicType: graphicType, points: points, image: nil, identifier: identifier,
+                                frameOfReferenceUID: frame)
+            }
             guard case .spatialCoordinates(let graphicType, let points) = child.value else { return nil }
             let minimum = ["POINT": 2, "CIRCLE": 4, "ELLIPSE": 8, "POLYLINE": 4, "MULTIPOINT": 2][graphicType] ?? 2
             if points.count % 2 != 0 || points.count < minimum || (graphicType == "POINT" && points.count != 2)
@@ -329,6 +390,27 @@ public struct DICOMCADReport: Sendable {
                 if case .number(let value?, _, _)? = item.children(named: concept).first?.value { return value }
             }
             return nil
+        }
+        // The properties of a finding not read elsewhere, with theirs below them.
+        let readElsewhere = [Codes.renderingIntent, Codes.certaintyOfFinding, Codes.certaintyOfFeature, Codes.probabilityOfCancer,
+                             Codes.operatingPoint, Codes.algorithmName, Codes.algorithmVersion, Codes.algorithmParameters,
+                             Codes.trackingIdentifier, Codes.trackingUID]
+        func properties(of item: DICOMSRContentItem, depth: Int = 0) -> [Property] {
+            var found: [Property] = []
+            for child in item.children where ["HAS PROPERTIES", "HAS CONCEPT MOD", "CONTAINS"].contains(child.relationship ?? "") {
+                guard let concept = child.conceptName, !isFinding(child),
+                      depth > 0 || !readElsewhere.contains(where: concept.sameConcept(as:)) else { continue }
+                let value: Property.Value
+                switch child.value {
+                case .code(let code): value = .code(code)
+                case .number(let number, let units, _): value = .number(number, units: units)
+                case .text(let text): value = .text(text)
+                default: continue
+                }
+                found.append(Property(concept: concept, value: value, depth: depth))
+                found += properties(of: child, depth: depth + 1)
+            }
+            return found
         }
         // Types for which TID 4006 requires no geometry.
         let withoutGeometry = [DICOMCode("129715009", scheme: "SCT", meaning: "Breast composition"),
@@ -367,6 +449,8 @@ public struct DICOMCADReport: Sendable {
             }
             var trackingUID: String?
             if case .uidReference(let uid)? = item.children(named: Codes.trackingUID).first?.value { trackingUID = uid }
+            var originalSource: DICOMSRReference?
+            if case .composite(let reference)? = item.children(named: Codes.originalSource).first?.value { originalSource = reference }
             // CAD Operating Point: a property of the Rendering Intent, or of the finding.
             let operatingPoint = item.children(named: Codes.renderingIntent).first.flatMap { number($0, Codes.operatingPoint) }
                 ?? number(item, Codes.operatingPoint)
@@ -375,7 +459,9 @@ public struct DICOMCADReport: Sendable {
                                  locations: locations, components: components, modifiers: modifiers, identifier: identifier,
                                  intent: intent, probabilityOfCancer: number(item, Codes.probabilityOfCancer),
                                  operatingPoint: operatingPoint, trackingIdentifier: item.text(of: Codes.trackingIdentifier),
-                                 trackingUID: trackingUID, algorithm: algorithm(of: item))
+                                 trackingUID: trackingUID, algorithm: algorithm(of: item),
+                                 properties: properties(of: item), originalSource: originalSource,
+                                 observers: originalSource == nil ? [] : DICOMSRObserver.read(item))
             made[identifier] = result
             return result
         }

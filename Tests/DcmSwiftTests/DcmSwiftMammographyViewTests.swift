@@ -167,6 +167,76 @@ final class DcmSwiftMammographyViewTests: XCTestCase {
         XCTAssertNil(DICOMFunctionalGroups(dataSet: dataSet).macro(holding: "PositionerPrimaryAngle", frame: 0))
     }
 
+    func testViewPositionOfAFrameAndTheSNOMEDRTCodesOfOlderFiles() throws {
+        // View Position in a Functional Group of the frame, else the shared ones, else the top level.
+        let dataSet = mammogram(sopClass: "1.2.840.10008.5.1.4.1.1.13.1.3") { image in
+            image.set("ImageLaterality", "R")
+            image.set("ViewPosition", "ML")
+            image.sequence("SharedFunctionalGroupsSequence", items: [{ shared in
+                image.sequence("FrameAnatomySequence", in: shared, items: [{ anatomy in image.set("ViewPosition", "CC", in: anatomy) }])
+            }])
+            image.sequence("PerFrameFunctionalGroupsSequence", items: [
+                { frame in image.sequence("FrameAnatomySequence", in: frame, items: [{ anatomy in image.set("ViewPosition", "MLO", in: anatomy) }]) },
+                { frame in image.sequence("FrameContentSequence", in: frame, items: [{ content in image.set("StackID", "1", in: content) }]) },
+            ])
+        }
+        XCTAssertEqual(DICOMViewPosition.of(dataSet, frame: 0)?.value, "MLO")
+        XCTAssertEqual(DICOMViewPosition.of(dataSet, frame: 0)?.source, .perFrame)
+        XCTAssertEqual(DICOMViewPosition.of(dataSet, frame: 1)?.source, .shared)
+        let first = try XCTUnwrap(DICOMMammographyView.of(dataSet, frame: 0))
+        XCTAssertEqual(first.label, "RMLO")
+        XCTAssertEqual(first.source, .viewPosition)
+        XCTAssertEqual(first.viewPositionSource, .perFrame)
+        XCTAssertEqual(DICOMMammographyView.of(dataSet, frame: 1)?.label, "RCC")
+        let root = mammogram { image in image.set("ViewPosition", "ml") }
+        XCTAssertEqual(DICOMViewPosition.of(root)?.value, "ML")
+        XCTAssertEqual(DICOMViewPosition.of(root)?.source, .dataSet)
+        XCTAssertNil(DICOMViewPosition.of(mammogram { _ in }))
+
+        // Every view and modifier has the SNOMED RT code of PS3.16 2017e, recognized by value, whatever its meaning.
+        for view in DICOMMammographyView.View.allCases {
+            let legacy = try XCTUnwrap(view.legacyCode, view.rawValue)
+            let read = try XCTUnwrap(DICOMMammographyView.view(of: DICOMCode(legacy.value, scheme: "SRT", meaning: "")))
+            XCTAssertEqual(read.view, view)
+            XCTAssertTrue(read.isOfContextGroup)
+        }
+        for modifier in DICOMMammographyView.Modifier.allCases {
+            let legacy = try XCTUnwrap(modifier.legacyCode, modifier.rawValue)
+            let read = try XCTUnwrap(DICOMMammographyView.modifier(of: DICOMCode(legacy.value, scheme: "SRT", meaning: "?")))
+            XCTAssertEqual(read.modifier, modifier)
+            XCTAssertTrue(read.isOfContextGroup)
+        }
+        XCTAssertEqual(DICOMMammographyView.Modifier.anteriorCompression.legacyCode?.value, "P2-00161")
+        XCTAssertEqual(DICOMMammographyView.View.specimen.legacyCode?.value, "G-8310")
+        // A modifier of an older file by value: no deviation.
+        let older = mammogram { image in
+            image.set("ImageLaterality", "L")
+            image.sequence("ViewCodeSequence", items: [{ item in
+                image.set("CodeValue", "R-10242", in: item)
+                image.set("CodingSchemeDesignator", "SRT", in: item)
+                image.set("CodeMeaning", "cranio-caudal", in: item)
+                image.sequence("ViewModifierCodeSequence", in: item, items: [{ modifier in
+                    image.set("CodeValue", "R-102D7", in: modifier)
+                    image.set("CodingSchemeDesignator", "SRT", in: modifier)
+                    image.set("CodeMeaning", "Spot", in: modifier)
+                }])
+            }])
+        }
+        let read = try XCTUnwrap(DICOMMammographyView.of(older))
+        XCTAssertEqual(read.label, "LCC SPOT")
+        XCTAssertEqual(read.deviations, [])
+        // The table and the context groups of the bundled PS3.16 agree on the SNOMED CT concepts.
+        let terminology = DICOMTerminology.shared
+        let known = Set((terminology.codes(in: 4014) + terminology.codes(in: 4015) + terminology.codes(in: 6014) + terminology.codes(in: 6016)
+                         + terminology.codes(in: 244)).map(\.value))
+        for (value, entry) in DICOMLegacySNOMED.table {
+            XCTAssertTrue(known.contains(entry.sct), "\(value) → \(entry.sct)")
+            XCTAssertEqual(DICOMLegacySNOMED.snomedRT(of: DICOMCode(entry.sct, scheme: "SCT", meaning: ""))?.value, value)
+        }
+        XCTAssertEqual(DICOMCode("F-01775", scheme: "SRT", meaning: "Calcification Cluster").replacingLegacySNOMED.value, "129769006")
+        XCTAssertEqual(DICOMCode("F-01775", scheme: "99LOCAL", meaning: "").replacingLegacySNOMED.scheme, "99LOCAL")
+    }
+
     func testTheAngleOfEachProjection() throws {
         // Breast Projection X-Ray: the angle of each frame in its Functional Groups.
         let projections = mammogram(sopClass: "1.2.840.10008.5.1.4.1.1.13.1.4") { image in

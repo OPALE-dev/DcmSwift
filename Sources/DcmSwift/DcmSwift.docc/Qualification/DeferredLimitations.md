@@ -332,13 +332,18 @@ conformance without that evidence.
   Mammography and Chest CAD, and the ultrasound reports are read but not made.
   Other templates are written through the content tree.
 - Mammography CAD (TID 4000) is read for its findings, their intent,
-  certainty and geometry, not for every property of TID 4005 to 4014
-  (shape, margin, calcification type and the like are kept as coded
-  modifiers only), nor TID 4022 (findings incorporated from another report).
-  The category of a finding type comes from its SNOMED CT code; a code of
-  another scheme, such as the SNOMED RT codes of older files, is sorted by
-  the words of its meaning. The SCOORD3D of breast tomosynthesis CAD is not
-  read as geometry.
+  certainty and geometry; the properties of TID 4005 and 4007 to 4014
+  (shape, margins, calcification type and the like) are kept as written,
+  codes, numbers and texts nested by depth, not interpreted one by one. Of
+  TID 4022, the Original Source and the observers are kept; language and
+  the rest of the observation context are not. The category of a finding
+  type comes from its SNOMED CT code, or from the SNOMED RT code of older
+  files for the codes of CID 6014 to 6017 (`DICOMLegacySNOMED`, after
+  PS3.16 2017e); another code is sorted by the words of its meaning.
+  SCOORD3D, which TID 4021 does not have but breast tomosynthesis CAD may
+  write, is kept as geometry in its Frame of Reference and reported as a
+  deviation; finding the slice that holds it is left to
+  `DICOMImageGeometry.nearestFrame(to:in:frameOfReferenceUID:)`.
 - SR template validation (`DICOMSRTemplateValidator`) checks every template
   of PS3.16 Annex A, generated from the Standard. Not evaluated: MC and UC
   conditions on values or written as prose (490 of 742; such rows are
@@ -381,12 +386,14 @@ conformance without that evidence.
   implementation was found to exchange these states with.
 - The view of a frame of a multi-frame breast image is read from the
   Functional Group that holds View Code Sequence, whichever macro it is,
-  without checking that the IOD places it there; View Position is read at
-  the top level only. Positioner angles are read the same way; the
-  increments of a cine at the top level are taken as the change from frame
-  to frame, the first frame's included. SNOMED RT codes of older files are known for
-  the views of CID 4014, the modifiers of CID 4015 by their SNOMED CT code
-  or their meaning only.
+  without checking that the IOD places it there; View Position likewise
+  (`DICOMViewPosition`), else at the top level. Positioner angles are read
+  the same way; the increments of a cine at the top level are taken as the
+  change from frame to frame, the first frame's included. SNOMED RT codes
+  of older files are known by value for the views of CID 4014 and the
+  modifiers of CID 4015 (`DICOMLegacySNOMED`, the SNOMED-CT Concept ID
+  column of PS3.16 2017e); other codes outside the groups by their meaning
+  only.
 - Ophthalmic images: the Ophthalmic Frame Location of a frame is read
   from its Functional Group, its points against the size of the image
   referenced are not checked. A thickness map is placed on its localizer by

@@ -10,7 +10,8 @@
 //  code outside the context group, a View Position that says another view,
 //  a missing laterality. In a multi-frame breast image (Breast
 //  Tomosynthesis, Breast Projection X-Ray), the view code a Functional
-//  Group of the frame holds comes first. The intent of a projection image, For Presentation
+//  Group of the frame holds comes first, and so does its View Position.
+//  SNOMED RT codes of older files are known by value (DICOMLegacySNOMED). The intent of a projection image, For Presentation
 //  or For Processing (C.8.11.1.1.1), from Presentation Intent Type or the
 //  SOP class.
 //
@@ -50,23 +51,8 @@ public struct DICOMMammographyView: Sendable, Equatable {
             }
         }
 
-        /// The SNOMED RT code older files carry (SRT), when CID 4014 had one.
-        public var legacyCode: DICOMCode? {
-            let value: String? = switch self {
-            case .mediolateral: "R-10224"
-            case .mediolateralOblique: "R-10226"
-            case .lateromedial: "R-10228"
-            case .lateromedialOblique: "R-10230"
-            case .craniocaudal: "R-10242"
-            case .caudocranial: "R-10244"
-            case .superolateralToInferomedialOblique: "R-102D0"
-            case .inferomedialToSuperolateralOblique: "R-40AAA"
-            case .craniocaudalExaggeratedLaterally: "R-1024A"
-            case .craniocaudalExaggeratedMedially: "R-1024B"
-            case .specimen: nil
-            }
-            return value.map { DICOMCode($0, scheme: "SRT", meaning: code.meaning) }
-        }
+        /// The SNOMED RT code older files carry (SRT), from `DICOMLegacySNOMED`.
+        public var legacyCode: DICOMCode? { DICOMLegacySNOMED.snomedRT(of: code) }
 
         /// The view of a View Position (0018,5101) as modalities write it: “CC”, “MLO”, “XCCL”…; nil for another.
         public init?(viewPosition: String) {
@@ -112,6 +98,9 @@ public struct DICOMMammographyView: Sendable, Equatable {
             case .axillaryTissue: DICOMCode("442580003", scheme: "SCT", meaning: "Axillary tissue")
             }
         }
+
+        /// The SNOMED RT code older files carry (SRT), from `DICOMLegacySNOMED`.
+        public var legacyCode: DICOMCode? { DICOMLegacySNOMED.snomedRT(of: code) }
     }
 
     /// Where the view was read from.
@@ -149,6 +138,8 @@ public struct DICOMMammographyView: Sendable, Equatable {
     public let source: Source?
     /// Where View Code Sequence was read: a Functional Group of the frame, the shared ones, or the top level.
     public let viewCodeSource: DICOMFunctionalGroups.Source?
+    /// Where View Position was read: a Functional Group of the frame, the shared ones, or the top level.
+    public var viewPositionSource: DICOMFunctionalGroups.Source?
     public let deviations: [Deviation]
 
     public init(laterality: String?, view: View?, modifiers: [Modifier] = [], viewCode: DICOMCode? = nil,
@@ -183,11 +174,13 @@ public struct DICOMMammographyView: Sendable, Equatable {
         return View.allCases.first { !meaning.isEmpty && normalized($0.code.meaning) == meaning }.map { ($0, false) }
     }
 
-    /// The modifier of a code: by its value and scheme, else by its meaning.
+    /// The modifier of a code: by its value and scheme (SCT, or the SRT of older files), else by its meaning.
     /// - Parameter code: an item of View Modifier Code Sequence.
     /// - Returns: the modifier, and whether the code is of CID 4015.
     public static func modifier(of code: DICOMCode) -> (modifier: Modifier, isOfContextGroup: Bool)? {
-        if let found = Modifier.allCases.first(where: { code.sameConcept(as: $0.code) }) { return (found, true) }
+        if let found = Modifier.allCases.first(where: { code.sameConcept(as: $0.code) || $0.legacyCode.map(code.sameConcept(as:)) == true }) {
+            return (found, true)
+        }
         let meaning = normalized(code.meaning)
         return Modifier.allCases.first { !meaning.isEmpty && normalized($0.code.meaning) == meaning }.map { ($0, false) }
     }
@@ -224,7 +217,8 @@ public struct DICOMMammographyView: Sendable, Equatable {
         guard modality == "MG" || sopClasses.contains(sopClass) || found?.isOfContextGroup == true else { return nil }
 
         var deviations: [Deviation] = []
-        let position = scope.strings("ViewPosition").first.flatMap { $0.isEmpty ? nil : $0.uppercased() }
+        let positioned = DICOMViewPosition.of(dataSet, frame: frame)
+        let position = positioned?.value
         var shown = found?.view
         var source: Source? = found == nil ? nil : .viewCode
         if let code, found?.isOfContextGroup != true { deviations.append(.viewCodeOutsideContextGroup(code)) }
@@ -251,8 +245,10 @@ public struct DICOMMammographyView: Sendable, Equatable {
         let series = scope.strings("Laterality").first?.uppercased() ?? ""
         if !image.isEmpty, !series.isEmpty, image != series { deviations.append(.lateralityDisagrees(image: image, series: series)) }
 
-        return DICOMMammographyView(laterality: laterality, view: shown, modifiers: modifiers, viewCode: code, viewPosition: position,
-                                    source: source, viewCodeSource: viewCodeSource, deviations: deviations)
+        var read = DICOMMammographyView(laterality: laterality, view: shown, modifiers: modifiers, viewCode: code, viewPosition: position,
+                                        source: source, viewCodeSource: viewCodeSource, deviations: deviations)
+        read.viewPositionSource = positioned?.source
+        return read
     }
 }
 
