@@ -403,7 +403,7 @@ final class DcmSwiftSegmentationTests: XCTestCase {
             let map = try XCTUnwrap(DICOMParametricMap(dataSet: dataSet))
             XCTAssertEqual(map.frameCount, 3)
             XCTAssertEqual(map.mapping(frame: 2)?.label, "SUVbw")
-            XCTAssertEqual(map.mapping(frame: 0)?.units?.value, "{SUVbw}g/ml")
+            XCTAssertEqual(map.mapping(frame: 0)?.units?.value, "g/ml{SUVbw}")
             for frame in 0..<3 {
                 XCTAssertEqual(try map.values(frame: frame), values[frame])
             }
@@ -420,7 +420,7 @@ final class DcmSwiftSegmentationTests: XCTestCase {
         let values: [[Double]] = [(0..<9).map { Double($0) * 0.5 }, (0..<9).map { 2 - Double($0) * 0.125 }]
         let made = try DICOMParametricMap.make(
             sources: images, values: values,
-            quantity: .init(label: "BQML", explanation: "Activity concentration", units: DICOMCode("Bq/mL", scheme: "UCUM", meaning: "Becquerels/milliliter")),
+            quantity: .init(label: "BQML", explanation: "Activity concentration", units: DICOMCode("Bq/ml", scheme: "UCUM", meaning: "Becquerels/milliliter")),
             derivation: DICOMCode("113085", scheme: "DCM", meaning: "Spatial resampling"), encoding: .integer)
         assertConforms(made)
         let dataSet = try writtenAndRead(made, name: "map-integer")

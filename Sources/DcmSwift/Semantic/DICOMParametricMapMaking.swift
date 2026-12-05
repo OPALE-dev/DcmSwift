@@ -39,10 +39,10 @@ extension DICOMParametricMap {
             self.quantity = quantity
         }
 
-        /// SUVbw, in g/ml.
+        /// SUVbw, in g/ml, coded as in PS3.16 CID 85.
         public static let suvBodyWeight = Quantity(
             label: "SUVbw", explanation: "Standardized Uptake Value body weight",
-            units: DICOMCode("{SUVbw}g/ml", scheme: "UCUM", meaning: "Standardized Uptake Value body weight"),
+            units: DICOMCode("g/ml{SUVbw}", scheme: "UCUM", meaning: "Standardized Uptake Value body weight"),
             quantity: DICOMCode("126401", scheme: "DCM", meaning: "SUVbw"))
     }
 
