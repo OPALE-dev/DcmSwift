@@ -207,6 +207,64 @@ extension DICOMHangingProtocol.SortingOperation {
     }
 }
 
+// MARK: - Display (C.23.3)
+
+extension DICOMHangingProtocol.DisplaySet {
+    /// The standard palette the display set asks for (PS3.3 C.23.3.1, PS3.6 B.1): the one its Pseudo-Color
+    /// Palette Instance Reference Sequence names by its SOP Instance UID, else the one whose Content Label
+    /// is its Pseudo-Color Type, such as HOT_IRON.
+    /// - Returns: nil without a pseudo-color, or for a palette that is not a standard one.
+    public var wellKnownPalette: DICOMColorPalette.WellKnown? {
+        if let uid = pseudoColorPalette?.sopInstanceUID.trimmingCharacters(in: CharacterSet(charactersIn: " \0")),
+           let known = DICOMColorPalette.WellKnown(rawValue: uid) {
+            return known
+        }
+        guard let type = pseudoColorType?.trimmingCharacters(in: .whitespaces).uppercased(), !type.isEmpty else { return nil }
+        return DICOMColorPalette.WellKnown.allCases.first { $0.contentLabel == type }
+    }
+}
+
+extension DICOMHangingProtocol.ImageBox {
+    /// Whether the box is a scrollable array of tiles, a frame each (TILED, PS3.3 C.23.3.1.1).
+    public var isTiled: Bool { layoutType.trimmingCharacters(in: .whitespaces).uppercased() == "TILED" }
+
+    /// The columns and rows of its tiles: those of a TILED box, at least 1 each; 1 × 1 for any other layout.
+    public var tileGrid: (columns: Int, rows: Int) {
+        guard isTiled else { return (1, 1) }
+        return (max(1, tileColumns ?? 1), max(1, tileRows ?? 1))
+    }
+
+    /// The tile of the image shown at a rank in the box, from 0: the images fill the rows, left to right,
+    /// when the box scrolls by row (VERTICAL, or no direction); the columns, top to bottom, when it scrolls
+    /// by column (HORIZONTAL).
+    /// - Parameter rank: the rank of the image among the images of the box, from 0.
+    /// - Returns: the column and the row of its tile, from the top left; nil past the last tile.
+    public func tile(ofRank rank: Int) -> (column: Int, row: Int)? {
+        let (columns, rows) = tileGrid
+        guard rank >= 0, rank < columns * rows else { return nil }
+        return scrollDirection == .horizontal ? (rank / rows, rank % rows) : (rank % columns, rank / columns)
+    }
+
+    /// The images one increment of scrolling moves by: the pages, rows or columns, or images of its Small
+    /// or Large Scroll Type, times its amount (PS3.3 C.23.3.1.1). A box of another layout moves by one image.
+    /// - Parameters:
+    ///   - large: the large increment rather than the small one.
+    ///   - mixedTiles: the display set has boxes of other tile dimensions: only IMAGE scrolling applies.
+    /// - Returns: nil when the scrolling is not specified (an empty Scroll Type).
+    public func scrollStep(large: Bool = false, mixedTiles: Bool = false) -> Int? {
+        guard isTiled else { return 1 }
+        let (columns, rows) = tileGrid
+        let type = mixedTiles ? .image : (large ? largeScrollType : smallScrollType)
+        let amount = max(1, (large ? largeScrollAmount : smallScrollAmount) ?? 1)
+        switch type {
+        case .page?: return amount * columns * rows
+        case .rowColumn?: return amount * (scrollDirection == .horizontal ? rows : columns)
+        case .image?: return amount
+        case nil: return nil
+        }
+    }
+}
+
 // MARK: - Choosing a protocol (PS3.4 U)
 
 extension DICOMHangingProtocol {
