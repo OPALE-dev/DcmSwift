@@ -523,12 +523,20 @@ public struct DICOMIODValidator: Sendable {
         // present: SOP Common and others share some.
         let mandatoryTags = Set(iod.modules.filter { $0.usage == "M" }.compactMap(\.table)
             .flatMap { specification.tree($0).map(\.tag) })
+        // Attributes of several optional modules, such as Rows in Image Pixel
+        // and Floating Point Image Pixel, do not tell which one is present:
+        // a module is then known by its attributes of its own, if it has any.
+        var optionalCounts: [String: Int] = [:]
+        for module in iod.modules where module.usage != "M" {
+            for tag in Set((module.table.map { specification.tree($0) } ?? []).map(\.tag)) { optionalCounts[tag, default: 0] += 1 }
+        }
         for module in iod.modules {
             guard let table = module.table else { continue }
             let nodes = specification.tree(table)
             if module.usage != "M" {
                 let own = nodes.filter { !mandatoryTags.contains($0.tag) }
-                let present = own.contains { root.element($0.tag) != nil }
+                let distinct = own.filter { optionalCounts[$0.tag, default: 0] < 2 }
+                let present = (distinct.isEmpty ? own : distinct).contains { root.element($0.tag) != nil }
                 let required = module.usage == "C" && module.when.map { holds($0, in: root, root: root) } == true
                 guard present || required else { continue }
             }
