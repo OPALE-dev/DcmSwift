@@ -419,6 +419,19 @@ conformance without that evidence.
   region and its modifiers imply are the library's reading, the Standard
   does not define it. Primary Anatomic Structure Modifier Sequence (surfaces,
   roots) is not read.
+- Radiotherapy plans and records: the RT Ion Plan, brachytherapy plan and
+  beams treatment record readers are checked on synthetic instances only,
+  no vendor file nor independent tool. Ion wedges, blocks and compensators
+  are counted, not read; Ion Tolerance Tables, Range Shifter, Lateral
+  Spreading Device and Range Modulator Settings of the control points,
+  Snout Position, Meterset Rate and Gantry Pitch Angle are not read.
+  Brachytherapy applicators, Brachy Accessory Devices, Channel Shields and
+  Brachy Referenced Dose Reference Sequence are not read; the decay of a
+  source ignores offsets from UTC. The beam axis
+  (`DICOMRTBeamGeometry`) ignores table top pitch and roll, gantry pitch
+  and eccentric rotation, and decubitus positions. RT Brachy Treatment
+  Record, RT Treatment Summary Record and the second generation RT objects
+  (PS3.3 A.86 and following) are not modelled: their tree only.
 - TID 2000 to HL7 CDA R2 follows the PS3.20 mapping without writing the
   PS3.20 or C-CDA template identifiers, so no conformance to those templates
   is claimed; reading a CDA keeps the section narrative only. AIM (PS3.21) is
