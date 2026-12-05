@@ -515,3 +515,16 @@ set), which arbitrary slice order would defeat. Random access points are IDR
 and BLA pictures: a stream whose only IDR picture is the first is decoded from
 its start. The non-base views of MVC (Stereo High, .106) are left in the
 stream. MPEG-2 pictures are not split.
+
+### Whole slide microscopy
+
+`DICOMSlideImage` and `DICOMSlidePyramid` read the tiling and the levels of a
+slide; pyramids are not made. A level split by Concatenation (Concatenation
+UID, Concatenation Frame Offset Number) is not reassembled: each part is read
+as an image of its own from its first frame, so the TILED_FULL tiles of the
+parts after the first are misplaced. Images of one size are joined as one
+level, for focal planes or optical paths written apart. The
+ICC Profile of an optical path is not applied by the tile reader. TILED_FULL
+focal planes without a shared Z offset are numbered, not placed in
+micrometers. Tiling has been checked on synthetic files only, not yet
+against wsidicom or highdicom on vendor slides.

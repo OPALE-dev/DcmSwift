@@ -353,7 +353,7 @@ constraints; TID 2000 to HL7 CDA R2 and back (see <doc:StructuredReports>).
 
 | Status | Area | Effort | Scope | Normative source | Oracle |
 | :-: | --- | :-: | --- | --- | --- |
-| ☐ | Whole slide imaging | L | <ul><li>TILED_FULL and TILED_SPARSE tiles, resolution pyramids, optical paths</li><li>Tile access by region and level; making pyramids</li></ul> | PS3.3 A.32.8, C.8.12.4 | wsidicom; highdicom |
+| ◐ | Whole slide imaging | L | <ul><li>Done: TILED_FULL and TILED_SPARSE tiles, resolution pyramids, focal planes and optical paths, tile access by region and level, tiles decoded on demand</li><li>Making pyramids</li></ul> | PS3.3 A.32.8, C.8.12.4 | wsidicom; highdicom |
 | ☐ | Annotations | M | Microscopy Bulk Simple Annotations | PS3.3 A.87 | highdicom |
 | ☐ | Display objects | M | <ul><li>Hanging Protocols (read and written: `DICOMHangingProtocol`)</li><li>Color Palettes</li></ul> | PS3.3 A.38, A.58 | dicom-validator |
 | ☐ | Ophthalmology | M | Ophthalmic Tomography, OCT-A, thickness maps, visual fields | PS3.3 A.39 to A.43, A.83 | dicom-validator; pydicom |

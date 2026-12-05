@@ -408,6 +408,14 @@ and stored native. DCMTK's img2dcm gives the same Transfer Syntax and
 Photometric Interpretation for the same JPEG files, dcmdjpeg decodes
 DcmSwift's, and pydicom decodes the pixels of the source.
 
+## Whole slide microscopy (PS3.3 A.32.8, C.8.12.4)
+
+| Content | Support |
+| --- | --- |
+| Reading | <ul><li><code>DICOMSlideImage</code>: Image Type Value 3 (VOLUME, THUMBNAIL, LABEL, OVERVIEW), Total Pixel Matrix, tile size, Pyramid UID, Frame of Reference, Container Identifier, Pixel Spacing of the Pixel Measures macro or Imaged Volume Width and Height</li><li>TILED_FULL (C.7.6.17.3): columns, then rows, then Total Pixel Matrix Focal Planes, then optical paths; the focal planes at the shared Z Offset in Slide Coordinate System, Spacing Between Slices apart</li><li>TILED_SPARSE: each frame at the Column and Row Position In Total Image Pixel Matrix of its Plane Position (Slide), its focal plane by Z offset and its optical path by Optical Path Identification</li><li>Tiles of a region, at a focal plane and in an optical path</li><li><code>DICOMSlidePyramid</code>: the levels of a slide by Pyramid UID (else Frame of Reference, container and series), largest first, its labels and overviews; the level for a display scale; the spacing of each level</li><li><code>DICOMSlideTileReader</code>: a tile decoded on demand, its Fragments located by the Extended or Basic Offset Table, or its bytes in native Pixel Data, the rest of the Pixel Data left on disk</li></ul> |
+| Tolerance | Without Dimension Organization Type and Plane Positions, frames are read as TILED_FULL; a frame count that does not match the matrix, a frame without position, or an optical path missing from the Optical Path Sequence is reported in <code>issues</code> and read as far as it goes |
+| Not done | Making pyramids; concatenations; ICC Profiles of the optical paths applied to the tiles; Microscopy Bulk Simple Annotations |
+
 ## Waveforms (PS3.3 C.10.9)
 
 | Content | Support |
