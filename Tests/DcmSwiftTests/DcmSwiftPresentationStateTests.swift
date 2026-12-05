@@ -294,11 +294,15 @@ final class DcmSwiftPresentationStateTests: XCTestCase {
     }
 
     func testAnotherClassSaysItsOwnContentIsNotRead() throws {
-        // XA/XRF Grayscale Softcopy Presentation State.
-        let uid = "1.2.840.10008.5.1.4.1.1.11.5"
+        // Advanced Blending Presentation State; XA/XRF Grayscale is read since #363.
+        let uid = "1.2.840.10008.5.1.4.1.1.11.8"
         let state = try XCTUnwrap(DICOMPresentationState(dataSet: builder(sopClass: uid).finish()))
         XCTAssertEqual(state.kind, .other)
         XCTAssertEqual(state.issues, [.otherSOPClass(uid)])
         XCTAssertTrue(state.applies(to: image))
+        let xa = try XCTUnwrap(DICOMPresentationState(dataSet: builder(sopClass: "1.2.840.10008.5.1.4.1.1.11.5").finish()))
+        XCTAssertEqual(xa.kind, .xaxrfGrayscale)
+        XCTAssertEqual(xa.issues, [])
+        XCTAssertNil(xa.mask)
     }
 }

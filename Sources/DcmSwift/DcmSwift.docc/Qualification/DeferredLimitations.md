@@ -488,10 +488,17 @@ No external archive or CI result is implied by local loopback evidence.
 ### Mask subtraction
 
 REV_TID subtracts the frame TID Offset frames after each frame, the reading of
-"reversed" Time Interval Differencing that DcmSwift takes. The Enhanced XA/XRF
-Mask macro (per-frame Mask Subtraction in functional groups, PS3.3 C.8.19.6.5)
-is not read yet; nor are Mask Visibility Percentage and the Pixel Shift
-functional group.
+"reversed" Time Interval Differencing that DcmSwift takes. A shift limited to a
+region (Vertices of the Region of Region Pixel Shift Sequence) is reported and
+the shift of the whole frame applied. The subtraction is made on the values
+the caller gives: Pixel Intensity Relationship is not converted to a
+logarithmic scale, and the XA/XRF presentation state written leaves out Pixel
+Intensity Relationship LUT Sequence (C.11.19, Type 1C when the frames are not
+LOG), which it would only fill with a conversion it does not make. Mask
+Visibility Percentage is that of the first Frame Display item that holds the
+frame; Display Filter Percentage, Skip Frame Range Flag and the Frame Display
+Shutter Sequence items after the first are read or written as is, not
+applied.
 
 ### Synchronization and acquisition times
 

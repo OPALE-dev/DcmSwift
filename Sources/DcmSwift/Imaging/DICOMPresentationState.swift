@@ -239,6 +239,9 @@ public struct DICOMPresentationState: Sendable, Equatable {
         case pseudoColor = "1.2.840.10008.5.1.4.1.1.11.3"
         /// Blending Softcopy Presentation State (A.33.4): a set of images superimposed in color on another.
         case blending = "1.2.840.10008.5.1.4.1.1.11.4"
+        /// XA/XRF Grayscale Softcopy Presentation State Storage (A.33.6): a grayscale state with the mask
+        /// subtraction of an angiography.
+        case xaxrfGrayscale = "1.2.840.10008.5.1.4.1.1.11.5"
         /// Any other class (XA/XRF, Advanced Blending, volumetric…): what it shares with a grayscale state is read, the rest is not.
         case other = ""
     }
@@ -303,6 +306,9 @@ public struct DICOMPresentationState: Sendable, Equatable {
     /// ICC Profile (0028,2000) of the state (C.11.15).
     public let iccProfile: Data?
     public let blending: Blending?
+    /// The masks of an XA/XRF state (C.11.19) and how its frames are to be seen (C.11.21); nil without a Mask
+    /// Subtraction Sequence.
+    public let mask: DICOMMaskSubtraction?
     public let sopInstanceUID: String
     public let label: String?
     public let stateDescription: String?
@@ -332,7 +338,7 @@ public struct DICOMPresentationState: Sendable, Equatable {
             && a.layers == b.layers && a.shutter == b.shutter && a.areas == b.areas && a.rotation == b.rotation
             && a.isFlipped == b.isFlipped && a.windows == b.windows && a.presentationShape == b.presentationShape
             && a.issues == b.issues && a.kind == b.kind && a.palette == b.palette && a.iccProfile == b.iccProfile
-            && a.blending == b.blending
+            && a.blending == b.blending && a.mask == b.mask
     }
 
     /// Grayscale Softcopy Presentation State Storage.
@@ -438,6 +444,7 @@ public struct DICOMPresentationState: Sendable, Equatable {
             }
         }
         self.blending = blending
+        mask = DICOMMaskSubtraction(dataSet: dataSet, frameCount: Int.max)
         label = text(scope, "ContentLabel")
         stateDescription = text(scope, "ContentDescription")
         creator = text(scope, "ContentCreatorName")
@@ -502,7 +509,17 @@ public struct DICOMPresentationState: Sendable, Equatable {
         }
 
         // Display Shutter (C.7.6.11) and Bitmap Display Shutter (C.7.6.15).
-        shutter = Shutter.read(scope, issues: &issues)
+        // An XA/XRF state holds its shapes in Frame Display Shutter Sequence (C.11.20): the first item is read.
+        var shutter = Shutter.read(scope, issues: &issues)
+        if shutter == nil, let item = scope.items("FrameDisplayShutterSequence").first,
+           let read = Shutter.read(DICOMAttributeScope(item: item), issues: &issues) {
+            shutter = Shutter(rectangle: read.rectangle, circle: read.circle, polygon: read.polygon, bitmapGroup: read.bitmapGroup,
+                              presentationValue: read.presentationValue ?? scope.integer("ShutterPresentationValue"),
+                              color: read.color ?? scope.element("ShutterPresentationColorCIELabValue").flatMap { element in
+                                  DICOMCIELab(scaled: scope.words(of: element).map(Int.init))
+                              })
+        }
+        self.shutter = shutter
 
         areas = scope.items("DisplayedAreaSelectionSequence").compactMap { item -> DisplayedArea? in
             let area = DICOMAttributeScope(item: item)
