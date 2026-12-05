@@ -62,9 +62,16 @@ conformance without that evidence.
 - Serializing deferred values may materialize them in memory; implement bounded
   streaming output and test source-file changes during a write.
 - Native Pixel Data rendering does not yet apply Overlay Planes (60xx),
-  Pixel Padding Value and Range, Presentation States, Supplemental or Enhanced
-  Palette Color LUTs, ICC profiles, Real World Value Mapping, or alpha
-  palettes. Rendered output is 8 bits per channel; a high bit depth display
+  Pixel Padding Value and Range, Presentation States, ICC profiles, or Real
+  World Value Mapping. The Supplemental Palette and the Enhanced Palette Color
+  LUT are applied (see the conformance statement) with these limits: the
+  frames of each Data Type are paired by their order, not by their
+  dimension indices; the VOI LUT macro of a Data Frame Assignment item is not
+  applied, the Bits Mapped most significant bits of the stored value index the
+  table; a PRIMARY_PVALUES frame blended with a secondary path enters the
+  blending as equal R, G and B; Alpha NONE is taken as 1, IDENTITY as the
+  input normalized to 0 to 1; a Blending Lookup Table is indexed by Alpha 1 and
+  Alpha 2 quantized to 8 bits each, PS3.3 C.7.6.23.4 not fixing their width. Rendered output is 8 bits per channel; a high bit depth display
   path is not offered. These are planned in Phase 3 of the implementation
   plan. YBR_ICT and YBR_RCT frames are returned as RGB by the JPEG 2000
   codec; YBR_PARTIAL_420 is only used by video syntaxes, which are out of
