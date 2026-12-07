@@ -98,6 +98,39 @@ final class DcmSwiftMammographyViewTests: XCTestCase {
         XCTAssertNil(DICOMMammographyView.of(chest.finish()))
     }
 
+    func testACodeValueItsMeaningAndViewPositionContradict() throws {
+        // One SNOMED RT code for every view (R-1024A, XCCL), its meaning and View Position saying the view: the
+        // view they agree on is read, the value reported.
+        let xccl = "cranio-caudal exaggerated laterally"
+        func singleCode(meaning: String, position: String) -> DataSet {
+            mammogram { image in
+                image.set("ImageLaterality", "R")
+                image.set("ViewPosition", position)
+                image.code("ViewCodeSequence", DICOMCode("R-1024A", scheme: "SRT", meaning: meaning))
+            }
+        }
+        let byMeaning = try XCTUnwrap(DICOMMammographyView.of(singleCode(meaning: "cranio-caudal", position: "CC")))
+        XCTAssertEqual(byMeaning.view, .craniocaudal)
+        XCTAssertEqual(byMeaning.source, .viewCodeMeaning)
+        XCTAssertEqual(byMeaning.label, "RCC")
+        XCTAssertEqual(byMeaning.deviations, [.viewCodeValueDisagreesWithMeaning(
+            code: DICOMCode("R-1024A", scheme: "SRT", meaning: "cranio-caudal"), byValue: .craniocaudalExaggeratedLaterally, byMeaning: .craniocaudal)])
+        XCTAssertEqual(DICOMMammographyView.of(singleCode(meaning: "medio-lateral oblique", position: "MLO"))?.view, .mediolateralOblique)
+        // The code that names its view: read by its value, nothing reported.
+        let agreeing = try XCTUnwrap(DICOMMammographyView.of(singleCode(meaning: xccl, position: "XCCL")))
+        XCTAssertEqual(agreeing.view, .craniocaudalExaggeratedLaterally)
+        XCTAssertEqual(agreeing.source, .viewCode)
+        XCTAssertEqual(agreeing.deviations, [])
+        // The meaning alone, or View Position alone, against the value: the value wins.
+        let meaningOnly = try XCTUnwrap(DICOMMammographyView.of(singleCode(meaning: "cranio-caudal", position: "MLO")))
+        XCTAssertEqual(meaningOnly.view, .craniocaudalExaggeratedLaterally)
+        XCTAssertEqual(meaningOnly.source, .viewCode)
+        XCTAssertEqual(meaningOnly.deviations, [.viewPositionDisagrees(viewPosition: "MLO", viewCode: .craniocaudalExaggeratedLaterally)])
+        let positionAlone = try XCTUnwrap(DICOMMammographyView.of(singleCode(meaning: xccl, position: "CC")))
+        XCTAssertEqual(positionAlone.view, .craniocaudalExaggeratedLaterally)
+        XCTAssertEqual(positionAlone.deviations, [.viewPositionDisagrees(viewPosition: "CC", viewCode: .craniocaudalExaggeratedLaterally)])
+    }
+
     func testThePresentationIntentOfAProjectionImage() {
         let processing = mammogram(sopClass: "1.2.840.10008.5.1.4.1.1.1.2.1") { image in
             image.set("PresentationIntentType", "FOR PROCESSING")

@@ -8,7 +8,8 @@
 //  (0018,5101) when the codes are missing. The ACR abbreviation of the view
 //  (“RMLO”, “LCC SPOT MAG”), and what deviates from the IOD: no code, a
 //  code outside the context group, a View Position that says another view,
-//  a missing laterality. In a multi-frame breast image (Breast
+//  a code value its own meaning and View Position both contradict, a
+//  missing laterality. In a multi-frame breast image (Breast
 //  Tomosynthesis, Breast Projection X-Ray), the view code a Functional
 //  Group of the frame holds comes first, and so does its View Position.
 //  SNOMED RT codes of older files are known by value (DICOMLegacySNOMED). The intent of a projection image, For Presentation
@@ -107,6 +108,8 @@ public struct DICOMMammographyView: Sendable, Equatable {
     public enum Source: Sendable, Equatable {
         case viewCode
         case viewPosition
+        /// The Code Meaning of View Code Sequence, its value saying another view that View Position contradicts too.
+        case viewCodeMeaning
     }
 
     /// What deviates from the Mammography Image Module, the view still read as far as it goes.
@@ -119,6 +122,9 @@ public struct DICOMMammographyView: Sendable, Equatable {
         case modifierOutsideContextGroup(DICOMCode)
         /// View Position says another view than the View Code Sequence.
         case viewPositionDisagrees(viewPosition: String, viewCode: View)
+        /// The value of the view code says another view than its Code Meaning and View Position, which agree:
+        /// the view of the meaning is read.
+        case viewCodeValueDisagreesWithMeaning(code: DICOMCode, byValue: View, byMeaning: View)
         /// Neither Image Laterality nor Laterality.
         case noLaterality
         /// Image Laterality and the Laterality of the series disagree.
@@ -170,8 +176,14 @@ public struct DICOMMammographyView: Sendable, Equatable {
         if let found = View.allCases.first(where: { code.sameConcept(as: $0.code) || $0.legacyCode.map(code.sameConcept(as:)) == true }) {
             return (found, true)
         }
+        return viewOfMeaning(code).map { ($0, false) }
+    }
+
+    /// The view the Code Meaning of a code names, whatever its value.
+    /// - Parameter code: an item of View Code Sequence.
+    public static func viewOfMeaning(_ code: DICOMCode) -> View? {
         let meaning = normalized(code.meaning)
-        return View.allCases.first { !meaning.isEmpty && normalized($0.code.meaning) == meaning }.map { ($0, false) }
+        return meaning.isEmpty ? nil : View.allCases.first { normalized($0.code.meaning) == meaning }
     }
 
     /// The modifier of a code: by its value and scheme (SCT, or the SRT of older files), else by its meaning.
@@ -226,8 +238,16 @@ public struct DICOMMammographyView: Sendable, Equatable {
             deviations.append(.noViewCode)
             shown = position.flatMap(View.init(viewPosition:))
             if shown != nil { source = .viewPosition }
-        } else if let position, let byCode = found?.view, let byPosition = View(viewPosition: position), byPosition != byCode {
-            deviations.append(.viewPositionDisagrees(viewPosition: position, viewCode: byCode))
+        } else if let code, let position, let byCode = found?.view, let byPosition = View(viewPosition: position), byPosition != byCode {
+            if found?.isOfContextGroup == true, viewOfMeaning(code) == byPosition {
+                // A value its own meaning and View Position both contradict, as some modalities write a single
+                // code for every view: the view they agree on is read.
+                deviations.append(.viewCodeValueDisagreesWithMeaning(code: code, byValue: byCode, byMeaning: byPosition))
+                shown = byPosition
+                source = .viewCodeMeaning
+            } else {
+                deviations.append(.viewPositionDisagrees(viewPosition: position, viewCode: byCode))
+            }
         }
 
         // The modifiers nested in the view code, else at the top level as some modalities write them.
