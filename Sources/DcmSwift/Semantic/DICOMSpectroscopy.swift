@@ -132,6 +132,8 @@ public struct DICOMSpectroscopy: Sendable {
     public let resonantNucleus: String?
     /// Volume Localization Technique (0018,9054).
     public let volumeLocalizationTechnique: String?
+    /// Effective Echo Time (0018,9082) of the MR Echo functional group, else Echo Time (0018,0081), in ms.
+    public let echoTime: Double?
     public let slabs: [Slab]
     public let referencedImages: [ReferencedImage]
     /// Frame of Reference UID (0020,0052).
@@ -193,6 +195,7 @@ public struct DICOMSpectroscopy: Sendable {
         chemicalShiftReference = numbers("ChemicalShiftReference")?.first
         resonantNucleus = text("ResonantNucleus")
         volumeLocalizationTechnique = text("VolumeLocalizationTechnique")
+        echoTime = numbers("EffectiveEchoTime")?.first ?? numbers("EchoTime")?.first
         frameOfReferenceUID = scope.strings("FrameOfReferenceUID").first.flatMap { $0.isEmpty ? nil : $0 }
 
         // Float32, in the byte order of the element.
