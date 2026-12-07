@@ -533,10 +533,14 @@ enum HangingMatch {
     static func bodyPart(_ text: String, is region: DICOMCode) -> Bool {
         let part = text.uppercased()
         let known: [String: Set<String>] = [
-            "BREAST": ["76752008", "T-04000"], "CHEST": ["51185008", "T-D3000"], "HEAD": ["69536005", "T-D1100"],
+            "BREAST": ["76752008", "T-04000"], "CHEST": ["51185008", "816094009", "T-D3000"], "HEAD": ["69536005", "T-D1100"],
             "BRAIN": ["12738006", "T-A0100"], "ABDOMEN": ["818981001", "113345001", "T-D4000"], "PELVIS": ["816092008", "12921003", "T-D6000"],
+            "ABDOMENPELVIS": ["818982008", "416949008"],
             "WHOLEBODY": ["38266002", "T-D0010"], "JAW": ["661005", "T-D1213"], "MOUTH": ["123851003", "T-51000"],
-            "SPINE": ["421060004", "T-D04FF"], "NECK": ["45048000", "T-D1600"], "HEART": ["80891009", "T-32000"],
+            "SPINE": ["421060004", "T-D04FF"], "CSPINE": ["122494005", "T-11501"], "TSPINE": ["122495006", "T-11502"],
+            "LSPINE": ["122496007", "T-11503"], "NECK": ["45048000", "T-D1600"], "HEART": ["80891009", "T-32000"],
+            "KNEE": ["72696002", "T-D9200"], "MANDIBLE": ["91609006", "T-11180"], "MAXILLA": ["70925003", "T-11170"],
+            "TMJ": ["53620006", "T-15290"],
         ]
         if known[part]?.contains(region.value) == true { return true }
         return part == region.meaning.uppercased().replacingOccurrences(of: " ", with: "")
