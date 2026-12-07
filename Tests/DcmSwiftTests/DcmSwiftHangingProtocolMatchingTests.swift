@@ -134,6 +134,25 @@ final class DcmSwiftHangingProtocolMatchingTests: XCTestCase {
         XCTAssertEqual(coded.criteria(metBy: [request])?.count, 3)
     }
 
+    func testBodyPartExaminedStandsForTheRegionOfItsCode() {
+        // PS3.16 Annex L: the defined terms of the spine, the knee, the abdomen and pelvis, and both codes of the chest.
+        let cases: [(String, DICOMCode)] = [
+            ("LSPINE", DICOMCode("122496007", scheme: "SCT", meaning: "Lumbar spine")),
+            ("CSPINE", DICOMCode("122494005", scheme: "SCT", meaning: "Cervical spine")),
+            ("TSPINE", DICOMCode("122495006", scheme: "SCT", meaning: "Thoracic spine")),
+            ("KNEE", DICOMCode("72696002", scheme: "SCT", meaning: "Knee")),
+            ("ABDOMENPELVIS", DICOMCode("818982008", scheme: "SCT", meaning: "Abdomen and Pelvis")),
+            ("CHEST", DICOMCode("816094009", scheme: "SCT", meaning: "Thorax")),
+            ("TMJ", DICOMCode("53620006", scheme: "SCT", meaning: "Temporomandibular joint")),
+            ("MANDIBLE", DICOMCode("91609006", scheme: "SCT", meaning: "Bone of mandible")),
+        ]
+        for (part, region) in cases {
+            let definition = HP.Definition(modality: "MR", anatomicRegion: region)
+            XCTAssertEqual(definition.criteria(metBy: [image(["Modality": "MR", "BodyPartExamined": part])])?.count, 2, part)
+        }
+        XCTAssertNil(HP.Definition(modality: "MR", anatomicRegion: cases[0].1).criteria(metBy: [image(["Modality": "MR", "BodyPartExamined": "CSPINE"])]))
+    }
+
     func testTimeBasedSelection() {
         typealias Selection = HP.TimeBasedImageSet.Selection
         let current = Selection.relativeTime(start: 0, end: 0, units: .days)
