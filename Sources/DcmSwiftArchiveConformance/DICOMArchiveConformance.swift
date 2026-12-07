@@ -82,6 +82,18 @@ public enum DICOMArchiveConformance {
         try expect(try await index.document("many.3", in: collection) != nil, "a document not listed stays")
         try expect(try await index.document("many.1", in: .worklist) != nil, "a deletion of several leaves other collections alone")
         try expect(try await index.delete([], from: collection) == 0, "an empty deletion removes nothing")
+
+        // Several saved at once: new ones added, existing ones replaced, the last of an identifier kept.
+        try await index.save([
+            DICOMArchiveDocument(id: "many.3", attributes: [:], metadata: ["n": "replaced"]),
+            DICOMArchiveDocument(id: "many.4", attributes: [:], metadata: ["n": "first"]),
+            DICOMArchiveDocument(id: "many.4", attributes: [:], metadata: ["n": "last"]),
+        ], in: collection)
+        try expect(try await index.document("many.3", in: collection)?.metadata["n"] == "replaced",
+                   "a save of several replaces an existing document")
+        try expect(try await index.document("many.4", in: collection)?.metadata["n"] == "last",
+                   "a save of several keeps the last document of an identifier")
+        try await index.save([], in: collection)
     }
 
     /// Optimistic concurrency of `replace`.

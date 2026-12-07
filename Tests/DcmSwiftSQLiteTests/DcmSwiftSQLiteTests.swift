@@ -1,5 +1,5 @@
 import CSQLite
-import DcmSwift
+@testable import DcmSwift
 import DcmSwiftArchiveConformance
 import DcmSwiftSQLite
 import Foundation
@@ -236,5 +236,45 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         XCTAssertEqual(gone, 500)
         let empty = try await index.identifiers(in: .instances, metadata: "location")
         XCTAssertTrue(empty.isEmpty)
+    }
+
+    /// Thousands of entries saved in one call, their UIDs and values indexed.
+    func testSavesManyDocumentsTogether() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-sqlite-\(UUID().uuidString).db").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let index = try DICOMSQLiteArchiveIndex(path: path)
+        let uids = (0..<5_000).map { "2.25.9.\($0)" }
+        let documents = uids.map { uid in
+            DICOMArchiveDocument(id: uid, attributes: [
+                "00080018": ["vr": "UI", "Value": [uid]],
+                "00080060": ["vr": "CS", "Value": ["CT"]],
+            ], metadata: ["location": "/\(uid).dcm"])
+        }
+        try await index.save(documents, in: .instances)
+        let saved = try await index.identifiers(in: .instances, metadata: "location")
+        XCTAssertEqual(Set(saved.keys), Set(uids))
+        let found = try await index.documents(in: .instances, matching: DICOMQuery(identifier: ["00080060": ["vr": "CS", "Value": ["CT"]]]))
+        XCTAssertEqual(found.count, 5_000)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &handle), SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        for table in ["archive_uids", "archive_values"] {
+            var statement: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT count(DISTINCT id) FROM \(table)", -1, &statement, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+            XCTAssertEqual(sqlite3_column_int64(statement, 0), 5_000, table)
+            sqlite3_finalize(statement)
+        }
+        // Through the archive: records indexed together, saved again in place.
+        let archive = DICOMArchive(index: index, store: DICOMFileInstanceStore(directory: FileManager.default.temporaryDirectory))
+        let record = DICOMArchive.Record(location: "/moved.dcm", sopClassUID: "1.2.840.10008.5.1.4.1.1.2",
+                                         transferSyntaxUID: "1.2.840.10008.1.2.1", attributes: ["SOPInstanceUID": uids[0]])
+        try await archive.index([record])
+        let moved = try await index.identifiers(in: .instances, metadata: "location")
+        XCTAssertEqual(moved[uids[0]], "/moved.dcm")
+        XCTAssertEqual(moved.count, 5_000)
     }
 }

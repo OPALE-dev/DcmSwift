@@ -69,6 +69,9 @@ The `delete(_:from:)` of ``DICOMArchiveIndex`` taking identifiers removes severa
 together; its default removes them one by one, and a database adapter, such
 as the SQLite one, removes them in one transaction. An application that
 deletes thousands of instances calls ``DICOMArchive/remove(_:keepingFiles:)``.
+Likewise, the `save(_:in:)` of ``DICOMArchiveIndex`` taking several documents saves
+them together, and the `index(_:)` of ``DICOMArchive`` taking records indexes several in one
+call: a server that receives many instances at once commits them together.
 
 ### Queries
 
