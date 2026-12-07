@@ -36,7 +36,10 @@ conformance without that evidence.
   parses as Items; otherwise it stays UN. The Siemens CSA header and the GE
   protocol data block are decoded from their public descriptions and tested
   on synthetic blocks only; other vendor blocks (Philips, Canon) are not
-  decoded.
+  decoded. `DICOMDiffusionBValue` reads the b-value from the Siemens, GE and
+  Philips private elements and the Siemens Sequence Name as dcm2niix and GDCM
+  describe them, tested on synthetic data sets only; the diffusion direction
+  and Canon or other vendors' b-values are not read.
 - Add byte-preserving editing guarantees for values whose semantics are not
   understood, including explicit tests for unusual private and retired data.
 - Reads are compared with pydicom through the DICOM JSON Model

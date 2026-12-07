@@ -224,6 +224,61 @@ final class DcmSwiftPrivateElementsTests: XCTestCase {
         XCTAssertEqual(try element("00291110").privateDefinition?.name, "CSA Image Header Info")
     }
 
+    // MARK: - Diffusion b-value
+
+    private func bValue(_ elements: [Data]) throws -> DICOMDiffusionBValue? {
+        let dataset = try XCTUnwrap(try DicomInputStream(data: elements.reduce(Data(), +)).readDataset(enforceVR: false))
+        return DICOMDiffusionBValue(dataSet: dataset)
+    }
+
+    func testDiffusionBValueOfTheStandardComesFirst() throws {
+        var value = Float64(1000).bitPattern.littleEndian
+        let found = try bValue([Self.explicit("0018", "0024", "SH", Self.padded("*ep_b50t")),
+                                Self.explicit("0018", "9087", "FD", Data(bytes: &value, count: 8)),
+                                Self.explicit("0019", "0010", "LO", Self.padded("SIEMENS MR HEADER")),
+                                Self.explicit("0019", "100c", "IS", Self.padded("50"))])
+        XCTAssertEqual(found, DICOMDiffusionBValue(value: 1000, source: .standard))
+    }
+
+    func testSiemensBValueIsReadFromItsHeaderWrittenAsOB() throws {
+        // As a Siemens MR exports it: B_value written OB, its text padded, in the second block of the group.
+        let found = try bValue([Self.explicit("0018", "0024", "SH", Self.padded("*ep_b50t")),
+                                Self.explicit("0019", "0010", "LO", Self.padded("OTHER VENDOR")),
+                                Self.explicit("0019", "0011", "LO", Self.padded("SIEMENS MR HEADER")),
+                                Self.explicit("0019", "100c", "OB", Self.padded("50")),
+                                Self.explicit("0019", "110c", "OB", Self.padded("400"))])
+        XCTAssertEqual(found, DICOMDiffusionBValue(value: 400, source: .siemens))
+    }
+
+    func testGEBValueDropsItsMultipleOfOneBillion() throws {
+        let found = try bValue([Self.explicit("0043", "0010", "LO", Self.padded("GEMS_PARM_01")),
+                                Self.explicit("0043", "1039", "IS", Self.padded("1000000800\\8\\0\\0"))])
+        XCTAssertEqual(found, DICOMDiffusionBValue(value: 800, source: .ge))
+        let plain = try bValue([Self.explicit("0043", "0010", "LO", Self.padded("GEMS_PARM_01")),
+                                Self.explicit("0043", "1039", "IS", Self.padded("1000\\8\\0\\0"))])
+        XCTAssertEqual(plain?.value, 1000)
+    }
+
+    func testPhilipsBValueIsReadAsAFloatEvenWrittenUN() throws {
+        var factor = Float32(800).bitPattern.littleEndian
+        let found = try bValue([Self.explicit("2001", "0010", "LO", Self.padded("Philips Imaging DD 001")),
+                                Self.explicit("2001", "1003", "UN", Data(bytes: &factor, count: 4))])
+        XCTAssertEqual(found, DICOMDiffusionBValue(value: 800, source: .philips))
+    }
+
+    func testSequenceNameIsTheLastResort() throws {
+        // A Siemens B_value under another creator is not one.
+        let found = try bValue([Self.explicit("0018", "0024", "SH", Self.padded("*ep_b800t")),
+                                Self.explicit("0019", "0010", "LO", Self.padded("NOBODY 1.0")),
+                                Self.explicit("0019", "100c", "IS", Self.padded("50"))])
+        XCTAssertEqual(found, DICOMDiffusionBValue(value: 800, source: .sequenceName))
+        XCTAssertEqual(DICOMDiffusionBValue.sequenceNameValue("ep_b0"), 0)
+        XCTAssertEqual(DICOMDiffusionBValue.sequenceNameValue("*ep_b1000#1"), 1000)
+        XCTAssertNil(DICOMDiffusionBValue.sequenceNameValue("*tse2d1_15"))
+        XCTAssertNil(DICOMDiffusionBValue.sequenceNameValue("*ep_bt"))
+        XCTAssertNil(try bValue([Self.explicit("0018", "0024", "SH", Self.padded("*tse2d1_15"))]))
+    }
+
     // MARK: - Synthetic data
 
     private static let phoenix = """
