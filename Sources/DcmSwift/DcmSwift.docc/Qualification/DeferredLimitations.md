@@ -632,6 +632,16 @@ frequency axis. The direct transform used for a number of points that is not a
 power of two costs N² operations. No vendor file nor independent reader has
 been compared.
 
+The processing of `processedSpectrum` is for display: apodization is
+exponential only (no Gaussian), the first point of a zero filled decay is not
+halved, the baseline is a constant offset (no polynomial nor spline), and no
+phase is found automatically. `measurePeak` integrates a window of shifts on
+the real part: no line fitting, overlapping lines share their tails, a doublet
+is measured at its highest line, and the noise is taken at both ends of the
+spectrum whatever they hold. Areas, heights and their ratios are relative
+values in the units of the data: no concentration, no water reference, no
+relaxation correction.
+
 ### Video streams
 
 `DICOMVideoStream` reads the stream, it does not decode it. The display order
