@@ -156,6 +156,15 @@ public actor DICOMArchive {
         try await index.save(Self.document(record), in: .instances)
     }
 
+    /// Indexes several records made by `record(of:dataSet:)` in one call;
+    /// entries of the same SOP Instance UIDs are replaced. A database index
+    /// writes them together: an application that receives many instances at
+    /// once indexes them without one commit each.
+    /// - Parameter records: The records, a later one replacing an earlier one of the same SOP Instance UID.
+    public nonisolated func index(_ records: [Record]) async throws {
+        try await index.save(records.map(Self.document), in: .instances)
+    }
+
     /// Removes an instance from the index and, unless `keepingFile`, its
     /// bytes from the store; returns whether it was indexed.
     @discardableResult

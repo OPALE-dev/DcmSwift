@@ -87,6 +87,13 @@ public protocol DICOMArchiveIndex: Sendable {
     /// Adds or replaces a document whatever its version.
     func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws
 
+    /// Adds or replaces several documents whatever their versions. The
+    /// default saves them one by one; a database adapter saves them together.
+    /// - Parameters:
+    ///   - documents: The documents, a later one replacing an earlier one of the same identifier.
+    ///   - collection: The collection they are saved in.
+    func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) async throws
+
     /// Replaces a document whose stored version is `document.version`, and
     /// stores it with the next version, which is returned; throws
     /// `notFound` or `conflict`.
@@ -122,6 +129,10 @@ public protocol DICOMArchiveIndex: Sendable {
 }
 
 extension DICOMArchiveIndex {
+    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) async throws {
+        for document in documents { try await save(document, in: collection) }
+    }
+
     @discardableResult
     public func delete(_ ids: [String], from collection: DICOMArchiveCollection) async throws -> Int {
         var removed = 0

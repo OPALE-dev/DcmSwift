@@ -249,18 +249,30 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     }
 
     public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) throws {
+        try save([document], in: collection)
+    }
+
+    /// Saves the documents in one transaction: one commit for all of them,
+    /// an application that indexes the instances of a busy server pays it once
+    /// for many.
+    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) throws {
+        guard !documents.isEmpty else { return }
         try indexValuesIfNeeded()
+        let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
+        defer { sqlite3_finalize(statement) }
         try transaction {
-            let (attributes, metadata) = try encode(document)
-            let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
-            defer { sqlite3_finalize(statement) }
-            try bind(collection.rawValue, to: statement, at: 1)
-            try bind(document.id, to: statement, at: 2)
-            try bind(attributes, to: statement, at: 3)
-            try bind(metadata, to: statement, at: 4)
-            _ = try step(statement)
-            try writeUIDs(document, collection: collection)
-            try writeValues(document, collection: collection)
+            for document in documents {
+                let (attributes, metadata) = try encode(document)
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+                try bind(collection.rawValue, to: statement, at: 1)
+                try bind(document.id, to: statement, at: 2)
+                try bind(attributes, to: statement, at: 3)
+                try bind(metadata, to: statement, at: 4)
+                _ = try step(statement)
+                try writeUIDs(document, collection: collection)
+                try writeValues(document, collection: collection)
+            }
         }
     }
 
