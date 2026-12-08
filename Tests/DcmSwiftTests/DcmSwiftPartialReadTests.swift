@@ -146,4 +146,23 @@ final class DcmSwiftPartialReadTests: XCTestCase {
         XCTAssertEqual(failure.tag, "312e3631")
         XCTAssertEqual(failure.description, "Fatal, invalid header (reading stopped at offset 864)")
     }
+
+    /// A file read through a symbolic link is read whole, not up to the link's size.
+    func testFileReadThroughASymbolicLink() throws {
+        var writer = Writer()
+        basic(&writer)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("file.dcm")
+        try Data(part10(writer)).write(to: file)
+        let link = folder.appendingPathComponent("link.dcm")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+
+        XCTAssertEqual(DicomFile.fileSize(path: link.path), DicomFile.fileSize(path: file.path))
+        let stream = DicomInputStream(filePath: link.path)
+        let (dataSet, failure) = stream.readPartialDataset()
+        XCTAssertNil(failure)
+        XCTAssertEqual(dataSet.string(forTag: "PatientName"), "Doe^Jane")
+    }
 }

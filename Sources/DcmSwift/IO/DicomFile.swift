@@ -135,7 +135,10 @@ public class DicomFile {
     
     public class func fileSize(path:String) -> UInt64 {
         do {
-            let attr = try FileManager.default.attributesOfItem(atPath: path)
+            // attributesOfItem does not follow a symbolic link: the size would be
+            // that of the link (its path), and the reading would stop there.
+            let resolved = (path as NSString).resolvingSymlinksInPath
+            let attr = try FileManager.default.attributesOfItem(atPath: resolved)
             return attr[FileAttributeKey.size] as! UInt64
         } catch {
             Logger.error("Error: \(error)")
