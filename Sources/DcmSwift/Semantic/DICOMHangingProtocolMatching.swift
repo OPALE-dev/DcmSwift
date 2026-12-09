@@ -489,8 +489,11 @@ enum HangingMatch {
     static func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) <= 1e-6 * max(1, abs(a), abs(b)) }
 
     /// Codes are the same by their value and scheme, whatever their meaning.
+    /// The same code: its value under the same scheme, whatever its case, or under two designators of SNOMED RT
+    /// (SRT, SNM3, 99SDM), which older files write for one another.
     static func same(_ a: DICOMCode, _ b: DICOMCode) -> Bool {
-        a.value == b.value && a.scheme.uppercased() == b.scheme.uppercased()
+        guard a.value == b.value else { return false }
+        return a.scheme.uppercased() == b.scheme.uppercased() || a.sameConcept(as: b)
     }
 
     static func comparable(_ value: Value) -> SortKey? {

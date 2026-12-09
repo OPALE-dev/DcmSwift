@@ -134,6 +134,17 @@ final class DcmSwiftHangingProtocolMatchingTests: XCTestCase {
         XCTAssertEqual(coded.criteria(metBy: [request])?.count, 3)
     }
 
+    func testACodeOfSNOMEDRTUnderAnOlderDesignator() {
+        // A view code written under SNM3 is the code a protocol asks for under SRT.
+        let selector = HP.Selector(attribute: 0x0054_0220, vr: "SQ", values: .codes([DICOMCode("R-10242", scheme: "SRT", meaning: "cranio-caudal")]))
+        for scheme in ["SRT", "SNM3", "99SDM"] {
+            let view = image(["Modality": "MG"]) { $0.code("ViewCodeSequence", DICOMCode("R-10242", scheme: scheme, meaning: "cranio-caudal")) }
+            XCTAssertEqual(selector.matches(view), true, scheme)
+        }
+        let other = image(["Modality": "MG"]) { $0.code("ViewCodeSequence", DICOMCode("R-10242", scheme: "99X", meaning: "cranio-caudal")) }
+        XCTAssertEqual(selector.matches(other), false)
+    }
+
     func testBodyPartExaminedStandsForTheRegionOfItsCode() {
         // PS3.16 Annex L: the defined terms of the spine, the knee, the abdomen and pelvis, and both codes of the chest.
         let cases: [(String, DICOMCode)] = [
