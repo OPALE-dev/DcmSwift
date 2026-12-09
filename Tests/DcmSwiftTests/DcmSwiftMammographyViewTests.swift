@@ -297,4 +297,15 @@ final class DcmSwiftMammographyViewTests: XCTestCase {
         XCTAssertEqual(read[1]?.source, .increments)
         XCTAssertNil(DICOMPositionerAngles.of(DICOMDataSetBuilder().finish()))
     }
+
+    /// SNOMED RT under the designators it had before SRT (PS3.16 8.1.1): the same view of CID 4014.
+    func testTheViewOfASNOMEDRTCodeUnderItsOlderDesignators() {
+        for scheme in ["SRT", "SNM3", "99SDM"] {
+            let found = DICOMMammographyView.view(of: DICOMCode("R-10242", scheme: scheme, meaning: "cranio-caudal"))
+            XCTAssertEqual(found?.view, .craniocaudal, scheme)
+            XCTAssertEqual(found?.isOfContextGroup, true, scheme)
+            XCTAssertEqual(DICOMLegacySNOMED.snomedCT(of: DICOMCode("R-10242", scheme: scheme, meaning: ""))?.value, "399162004", scheme)
+        }
+        XCTAssertFalse(DICOMCode("R-10242", scheme: "SCT", meaning: "").sameConcept(as: DICOMCode("R-10242", scheme: "SRT", meaning: "")))
+    }
 }

@@ -37,8 +37,11 @@ public struct DICOMCode: Hashable, Sendable, CustomStringConvertible {
 
     /// Two codes denote the same concept when their scheme and value match;
     /// Code Meanings vary between groups and languages (PS3.16 8.1).
+    /// SRT, SNM3 and 99SDM designate the same SNOMED RT codes (PS3.16 8.1.1).
     public func sameConcept(as other: DICOMCode) -> Bool {
-        scheme == other.scheme && value == other.value
+        guard value == other.value else { return false }
+        if scheme == other.scheme { return true }
+        return DICOMLegacySNOMED.designators.contains(scheme) && DICOMLegacySNOMED.designators.contains(other.scheme)
     }
 
     public var description: String { "(\(value), \(scheme), \"\(meaning)\")" }

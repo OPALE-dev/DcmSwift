@@ -71,10 +71,14 @@ public enum DICOMLegacySNOMED {
     /// SNOMED CT Concept ID → SNOMED RT Code Value.
     public static let bySNOMEDCT: [String: String] = Dictionary(table.map { ($0.value.sct, $0.key) }, uniquingKeysWith: { first, _ in first })
 
+    /// The Coding Scheme Designators older files give SNOMED RT: SRT, and the SNM3 and
+    /// 99SDM it replaced, the same codes (PS3.16 8.1.1).
+    public static let designators: Set<String> = ["SRT", "SNM3", "99SDM"]
+
     /// The SNOMED CT code of a SNOMED RT code of the table; nil for another.
-    /// - Parameter code: a code of scheme SRT.
+    /// - Parameter code: a code of scheme SRT, SNM3 or 99SDM.
     public static func snomedCT(of code: DICOMCode) -> DICOMCode? {
-        guard code.scheme == "SRT", let found = table[code.value] else { return nil }
+        guard designators.contains(code.scheme), let found = table[code.value] else { return nil }
         return DICOMCode(found.sct, scheme: "SCT", meaning: code.meaning.isEmpty ? found.meaning : code.meaning)
     }
 
