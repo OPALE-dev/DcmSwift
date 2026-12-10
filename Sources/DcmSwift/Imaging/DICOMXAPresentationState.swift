@@ -26,6 +26,10 @@ extension DICOMMaskSubtraction {
     ///   - visibility: Mask Visibility Percentage, 0 to 100, when subtracted.
     ///   - frameRate: Recommended Display Frame Rate in Float, frames a second.
     ///   - label: Content Label (0070,0080), made a Code String: capitals, digits, underscores, 16 at most.
+    ///   - contentDescription: Content Description (0070,0081).
+    ///   - creator: Content Creator's Name (0070,0084).
+    ///   - equipment: the equipment written in the General Equipment and Enhanced General Equipment Modules.
+    ///   - date: the Presentation Creation Date and Time.
     /// - Returns: the Data Set; nil when the image has no frame, or nothing of the module applies to its frames.
     public func presentationState(of image: DataSet, subtracted: Bool, shift: (column: Double, row: Double)? = nil,
                                   visibility: Double = 0, frameRate: Double, label: String = "SUBTRACTION",

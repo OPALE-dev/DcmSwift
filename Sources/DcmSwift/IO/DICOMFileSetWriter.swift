@@ -87,7 +87,7 @@ extension DICOMDirectoryRecordType {
     /// (PS3.3 F.4, F.5), or nil for a SOP Class whose record is not below a
     /// series: hanging protocols, palettes, implant templates, inventories.
     ///
-    /// - Parameter sopClassUID: The SOP Class UID of the instance.
+    /// - Parameter uid: The SOP Class UID of the instance.
     public static func referencing(sopClassUID uid:String) -> DICOMDirectoryRecordType? {
         let storage = "1.2.840.10008.5.1.4.1.1."
         guard uid.hasPrefix(storage) else {

@@ -67,7 +67,11 @@ public struct DICOMVolumetricPresentationState: Sendable, Equatable {
         /// Referenced Spatial Registration Sequence (0070,0404), when the images are in another Frame of Reference.
         public var spatialRegistrations: [Reference]
 
-        /// - Parameter uid: Volumetric Presentation Input Set UID (0070,1209); a new one when nil.
+        /// - Parameters:
+        ///   - uid: Volumetric Presentation Input Set UID (0070,1209); a new one when nil.
+        ///   - type: Presentation Input Type (0070,1202).
+        ///   - images: The images that make the volume.
+        ///   - spatialRegistrations: The registrations that bring the images into the Frame of Reference of the state.
         public init(uid: String? = nil, type: String = "VOLUME", images: [Reference], spatialRegistrations: [Reference] = []) {
             self.uid = uid ?? DICOMNewInstance.newUID()
             self.type = type

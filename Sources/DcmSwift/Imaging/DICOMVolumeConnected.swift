@@ -26,7 +26,9 @@ extension DICOMVolume {
     ///   - seed: the voxel to start from.
     ///   - tolerance: how far from the value of the seed a voxel may be.
     ///   - limit: the voxels to reach at most.
-    ///   - columns, rows, slices: the box not to leave; the volume when nil.
+    ///   - columns: the columns of the box not to leave; all of the volume's when nil.
+    ///   - rows: the rows of the box not to leave; all of the volume's when nil.
+    ///   - slices: the slices of the box not to leave; all of the volume's when nil.
     /// - Returns: nil when the seed is outside the volume or the box, or has no value.
     public func connected(from seed: (column: Int, row: Int, slice: Int), tolerance: Float, limit: Int,
                           columns: ClosedRange<Int>? = nil, rows: ClosedRange<Int>? = nil,
@@ -74,7 +76,9 @@ extension DICOMVolume {
     ///
     /// - Parameters:
     ///   - range: the values kept, both ends included.
-    ///   - columns, rows, slices: the box not to leave; the volume when nil.
+    ///   - columns: the columns of the box not to leave; all of the volume's when nil.
+    ///   - rows: the rows of the box not to leave; all of the volume's when nil.
+    ///   - slices: the slices of the box not to leave; all of the volume's when nil.
     /// - Returns: the pixels of each slice that holds some, each as `row × columns + column`, in order.
     public func voxels(in range: ClosedRange<Float>, columns: ClosedRange<Int>? = nil, rows: ClosedRange<Int>? = nil,
                        slices: ClosedRange<Int>? = nil) -> [Int: [Int]] {

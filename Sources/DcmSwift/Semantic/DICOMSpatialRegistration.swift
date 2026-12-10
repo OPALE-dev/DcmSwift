@@ -86,7 +86,9 @@ public struct DICOMAffineTransform: Sendable, Equatable {
     /// and columns keep their count; their spacings follow the scale of the
     /// matrix, and under a matrix that shears they are no longer orthogonal.
     ///
-    /// - Parameter frameOfReferenceUID: the Frame of Reference the transformation leads to.
+    /// - Parameters:
+    ///   - geometry: the plane and the pixels of the image.
+    ///   - frameOfReferenceUID: the Frame of Reference the transformation leads to.
     public func apply(to geometry: DICOMImageGeometry, frameOfReferenceUID: String? = nil) -> DICOMImageGeometry? {
         func length(_ v: [Double]) -> Double { (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).squareRoot() }
         let row = apply(toDirection: geometry.plane.row), column = apply(toDirection: geometry.plane.column)

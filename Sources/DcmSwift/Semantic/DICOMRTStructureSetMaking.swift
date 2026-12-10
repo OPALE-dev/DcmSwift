@@ -17,7 +17,10 @@ public enum DICOMMaskContours {
     /// a pixel away. A hole is a contour of its own, inside another; the
     /// points along a straight edge are left out.
     ///
-    /// - Parameter mask: row by row, `columns × rows` values.
+    /// - Parameters:
+    ///   - mask: row by row, `columns × rows` values.
+    ///   - columns: the columns of the mask.
+    ///   - rows: the rows of the mask.
     public static func contours(of mask: [Bool], columns: Int, rows: Int) -> [[(x: Double, y: Double)]] {
         guard columns > 0, rows > 0, mask.count == columns * rows else { return [] }
         let inside = { (column: Int, row: Int) in column >= 0 && row >= 0 && column < columns && row < rows && mask[row * columns + column] }
@@ -88,9 +91,17 @@ extension DICOMRTStructureSet {
     /// contours of the pixels of the ROI, in the patient, with the image
     /// they were drawn on. ROIs are numbered from 1 in the order given.
     ///
-    /// - Parameter sourceFrames: when the sources are frames of multi-frame
-    ///   images, the frame of each, from 0: placed by its functional groups
-    ///   and referenced with its Referenced Frame Number (C.8.8.5.3).
+    /// - Parameters:
+    ///   - sources: the images the masks are drawn on, in order.
+    ///   - sourceFrames: when the sources are frames of multi-frame
+    ///     images, the frame of each, from 0: placed by its functional groups
+    ///     and referenced with its Referenced Frame Number (C.8.8.5.3).
+    ///   - rois: the ROIs, each with a mask for every source.
+    ///   - label: Structure Set Label (3006,0002).
+    ///   - seriesNumber: Series Number (0020,0011).
+    ///   - instanceNumber: Instance Number (0020,0013).
+    /// - Returns: the RT Structure Set.
+    /// - Throws: ``MakingError`` when the sources cannot be placed or the masks do not match them.
     public static func make(sources: [DataSet], sourceFrames: [Int]? = nil, rois: [ROIDescription], label: String = "ROIS",
                             seriesNumber: Int = 1, instanceNumber: Int = 1) throws -> DataSet {
         guard let first = sources.first else { throw MakingError(description: "no source image") }

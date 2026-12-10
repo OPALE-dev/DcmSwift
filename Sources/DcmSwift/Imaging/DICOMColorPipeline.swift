@@ -7,7 +7,7 @@ import Foundation
 /// the RGB values mean (C.11.15).
 ///
 /// ``DICOMImageRenderer/render(frame:options:)`` displays a color frame
-/// through ``DICOMColorPipeline/display(_:stages:channel:)``. The ICC Profile
+/// through ``DICOMColorPipeline/display(_:width:height:stages:channel:)``. The ICC Profile
 /// is not applied here: the color management of the platform applies it to
 /// the RGB values, as ``iccProfile`` gives it.
 public struct DICOMColorPipeline: Equatable, Sendable {
@@ -145,6 +145,8 @@ public struct DICOMColorPipeline: Equatable, Sendable {
     ///
     /// - Parameters:
     ///   - samples: The stored samples of the frame, in pixel order.
+    ///   - width: The columns of the frame.
+    ///   - height: The rows of the frame.
     ///   - stages: The stages applied.
     ///   - channel: A channel shown alone as gray, 0 to 2.
     public func display(_ samples: [Int64], width: Int, height: Int, stages: Stages = .all, channel: Int? = nil)

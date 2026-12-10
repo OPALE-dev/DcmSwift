@@ -21,7 +21,10 @@ public enum DICOMShapeInterpolation {
     /// (chamfer 3-4). An empty mask is everywhere as far outside as the
     /// plane is large.
     ///
-    /// - Parameter mask: row by row, `columns × rows` values.
+    /// - Parameters:
+    ///   - mask: row by row, `columns × rows` values.
+    ///   - columns: the columns of the mask.
+    ///   - rows: the rows of the mask.
     public static func distances(of mask: [Bool], columns: Int, rows: Int) -> [Float] {
         guard columns > 0, rows > 0, mask.count == columns * rows else { return [] }
         let far = Int32(3 * (columns + rows))
@@ -64,8 +67,10 @@ public enum DICOMShapeInterpolation {
     /// The masks of the planes evenly placed between two planes.
     ///
     /// - Parameters:
-    ///   - first, second: the masks of the two planes, row by row, of the
-    ///     same size; neither empty.
+    ///   - first: the mask of the first plane, row by row; not empty.
+    ///   - second: the mask of the second plane, of the same size; not empty.
+    ///   - columns: the columns of the masks.
+    ///   - rows: the rows of the masks.
     ///   - count: the planes between them.
     /// - Returns: `count` masks, from the one next to `first`; none when a
     ///   mask is empty or of another size.
