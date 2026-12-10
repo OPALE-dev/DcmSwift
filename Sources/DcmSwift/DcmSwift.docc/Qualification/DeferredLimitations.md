@@ -379,6 +379,13 @@ conformance without that evidence.
   from UTC are ignored. No independent tool (vendor workstation, or a
   reference implementation on public vendor quantitative SPECT) was
   reachable offline: the SUV is checked against cases worked by hand only.
+- The Information Entities of an attribute
+  (`DICOMIODSpecification.informationEntities(ofAttributeAt:sopClassUID:)`)
+  are those of every module of the IOD that holds it, whatever the usage of
+  the module and the condition of an inclusion: the modules actually present
+  in an instance are not told apart, so an attribute of two modules of
+  different entities has both. Composite IODs only: the normalized IODs and
+  the attributes a Standard Extended SOP Class adds have no entity.
 - IOD validation (PS3.3) evaluates the conditions that test attributes or
   modules, and those of the supplementary rules: 1,430 of 2,406 (59%). The
   976 others, in prose, are not evaluated, never guessed. Enumerated Values

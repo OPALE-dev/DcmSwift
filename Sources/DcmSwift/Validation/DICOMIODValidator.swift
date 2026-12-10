@@ -109,6 +109,12 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         public let condition: String?
         /// The condition, when it tests attributes.
         public let when: DICOMIODCondition?
+        /// The Information Entity of the module in its IOD, from the IE
+        /// column of the IOD Module Table (PS3.3 Annex A), such as Patient,
+        /// Study, Series, Equipment, Frame of Reference or Image; nil for a
+        /// Functional Group Macro, which belongs to the IE of the
+        /// Multi-frame Functional Groups Module.
+        public let informationEntity: DICOMInformationEntity?
     }
 
     public struct IOD: Sendable {
@@ -181,7 +187,8 @@ public final class DICOMIODSpecification: @unchecked Sendable {
                     unapplied.remove(table)
                 }
                 return ModuleReference(name: $0["name"] as? String ?? "", table: table,
-                                       usage: $0["usage"] as? String ?? "U", condition: condition, when: when)
+                                       usage: $0["usage"] as? String ?? "U", condition: condition, when: when,
+                                       informationEntity: ($0["ie"] as? String).map(DICOMInformationEntity.init(rawValue:)))
             }
         }
         var iods: [String: IOD] = [:]

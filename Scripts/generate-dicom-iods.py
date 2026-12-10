@@ -7,9 +7,10 @@ The resource holds:
 - every attribute table of PS3.3 (modules and macros), keyed by table id:
   attributes with their tag, nesting depth, Type, Enumerated Values, and the
   condition sentence of Types 1C and 2C, and the tables they include;
-- every IOD module table: the modules of the IOD with their usage (M, C, U)
-  and the condition of conditional modules, and the Functional Group Macros of
-  enhanced multi-frame IODs;
+- every IOD module table: the modules of the IOD with their Information
+  Entity (the IE column), their usage (M, C, U) and the condition of
+  conditional modules, and the Functional Group Macros of enhanced
+  multi-frame IODs;
 - the IOD of each SOP Class, from the "IOD Specification" columns of PS3.4.
 Tables are read as laid out, with cells spanning rows and columns.
 """
@@ -587,6 +588,9 @@ def iod_tables(root: ET.Element, sections: dict[str, str], titles: dict[str, str
             entry = {"table": sections.get(targets[0][len("sect_"):]), "usage": use[:1]}
             if group_macro is None:
                 entry = {"name": text(cells[module]) if module is not None else "", **entry}
+                # The Information Entity of the module: the first column, one cell for the rows of an IE.
+                if header[0:1] == ["IE"] and cells[0] is not None and text(cells[0]):
+                    entry["ie"] = text(cells[0])
             else:
                 entry = {"name": text(cells[group_macro]), **entry}
             if use.startswith("C"):
