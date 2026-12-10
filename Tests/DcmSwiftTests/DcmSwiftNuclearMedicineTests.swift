@@ -186,7 +186,7 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         let seconds: Double = 60 * 20 + 30 * 25
         XCTAssertEqual(time.seconds, seconds, accuracy: 1e-9)
         XCTAssertEqual(time.projections, 90)
-        let frameDuration: Double = (60 * 20_000 + 30 * 25_000) / 90
+        let frameDuration = Double(60 * 20_000 + 30 * 25_000) / 90
         XCTAssertEqual(time.frameDuration, frameDuration, accuracy: 1e-9)
         XCTAssertNotNil(quantitation.frames)
         // Not an NM image.
