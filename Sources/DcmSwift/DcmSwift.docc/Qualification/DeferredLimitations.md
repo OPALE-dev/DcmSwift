@@ -265,7 +265,8 @@ conformance without that evidence.
   PS3.12 or application-profile conformance claim.
 - Exchange generated file-sets with independent tools and representative
   devices before claiming interoperability. `DICOMFileSetWriter` is checked
-  with DCMTK `dcmdump` only.
+  with DCMTK only: `dcmdump` reads its DICOMDIR, and `dcmmkdir` makes the
+  same records of the same files.
 - `DICOMFileSetWriter` limits:
   - it checks the Transfer Syntax of the General Purpose profile (PS3.11
     Annex D) and nothing else of a profile: neither the physical medium

@@ -274,5 +274,36 @@ final class DcmSwiftFileSetWriterTests: XCTestCase {
         XCTAssertTrue(dump.contains("[DICOM\\PT000001\\ST000001\\SE000001\\IM000001]"), dump)
         // DCMTK resolves the offsets itself: each record it names a next or lower one for exists.
         XCTAssertTrue(dump.contains("OffsetOfReferencedLowerLevelDirectoryEntity"))
+
+        // The DICOMDIR dcmmkdir makes of the same files, as a reference: the same records, of the
+        // same types, naming the same files.
+        let dcmmkdir = URL(fileURLWithPath: dcmdump).deletingLastPathComponent().appendingPathComponent("dcmmkdir").path
+        guard FileManager.default.isExecutableFile(atPath: dcmmkdir) else { return }
+        func run(_ tool: String, _ arguments: [String], in directory: URL? = nil) throws -> (status: Int32, output: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments
+            process.currentDirectoryURL = directory
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (process.terminationStatus, text)
+        }
+        let media = result.directory.deletingLastPathComponent()
+        let reference = folder.appendingPathComponent("REFDIR")
+        let made = try run(dcmmkdir, ["+D", reference.path, "+r", "+I", "+p", "IM*", "DICOM"], in: media)
+        XCTAssertEqual(made.status, 0, made.output)
+        func records(_ path: String) throws -> [String] {
+            let lines = try run(dcmdump, ["+P", "0004,1430", "+P", "0004,1500", path]).output.split(separator: "\n")
+            return lines.compactMap { line in
+                guard let open = line.firstIndex(of: "["), let close = line.lastIndex(of: "]") else { return nil }
+                return String(line[line.index(after: open)..<close])
+            }.sorted()
+        }
+        XCTAssertEqual(try records(result.directory.path), try records(reference.path))
+        XCTAssertEqual(try records(reference.path).filter { $0.hasPrefix("DICOM\\") }.count, 2)
     }
 }
