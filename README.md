@@ -175,7 +175,9 @@ DICOMCapabilities.isHTJ2KEnabled = true
 Encapsulated frames are located through the Extended or Basic Offset Table, or
 from the Fragment layout; under JPEG 2000 Part 2, the frames of a multi-frame
 image are decoded by component collection. The Fragments of each frame or
-collection are readable (`frameFragments`, `frame(ofFragment:)`).
+collection are readable (`frameFragments`, `frame(ofFragment:)`); under a video
+syntax, the Fragments of a multi-frame image are one stream (`streamFragments`,
+PS3.5 8.2.5 to 8.2.8), its pictures read by `DICOMVideoStream`.
 
 ### Rendering
 
