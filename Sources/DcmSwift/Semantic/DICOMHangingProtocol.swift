@@ -301,7 +301,8 @@ public struct DICOMHangingProtocol: Sendable, Equatable {
             case increasing = "INCREASING", decreasing = "DECREASING"
         }
 
-        /// The attribute sorted by, absent when sorting by category.
+        /// The attribute sorted by, absent when sorting by category. Only its attribute, context and
+        /// Value Number belong to a sort: its VR and values are not written (PS3.3 Table C.23.3-1).
         public var selector: Selector
         /// Sort-by Category (0072,0602): ALONG_AXIS or BY_ACQ_TIME.
         public var category: String?
@@ -1064,17 +1065,12 @@ private final class HangingWriter {
         codes("ReasonForRequestedProcedureCodeSequence", definition.reasons, in: item)
     }
 
+    /// A selector with its Selector Attribute VR (0072,0050) and the Selector Attribute Value Macro
+    /// (PS3.3 Table C.23.4-2), as in the Items of Image Set Selector Sequence and Filter Operations
+    /// Sequence.
     func write(_ selector: DICOMHangingProtocol.Selector, in item: DataItem) {
-        tags("SelectorAttribute", selector.attribute.map { [$0] } ?? [], in: item)
+        writeAttribute(of: selector, in: item)
         text("SelectorAttributeVR", selector.vr, in: item)
-        tags("SelectorSequencePointer", selector.sequencePointers, in: item)
-        if !selector.sequencePointerPrivateCreators.isEmpty {
-            builder.set("SelectorSequencePointerPrivateCreator", selector.sequencePointerPrivateCreators, in: item)
-        }
-        tags("FunctionalGroupPointer", selector.functionalGroupPointer.map { [$0] } ?? [], in: item)
-        text("FunctionalGroupPrivateCreator", selector.functionalGroupPrivateCreator, in: item)
-        text("SelectorAttributePrivateCreator", selector.privateCreator, in: item)
-        int("SelectorValueNumber", selector.valueNumber, in: item)
         guard let vr = selector.vr, let values = selector.values else { return }
         let keyword = "Selector\(vr)Value"
         switch values {
@@ -1084,6 +1080,21 @@ private final class HangingWriter {
         case .tags(let values): tags("SelectorATValue", values, in: item)
         case .codes(let values): codes("SelectorCodeSequenceValue", values, in: item)
         }
+    }
+
+    /// Selector Attribute (0072,0026), the Selector Attribute Context Macro (PS3.3 Table C.23.4-1) and
+    /// Selector Value Number (0072,0028): all that an Item of Sorting Operations Sequence holds of a
+    /// selector. It has no Selector Attribute VR and no value (PS3.3 Table C.23.3-1).
+    func writeAttribute(of selector: DICOMHangingProtocol.Selector, in item: DataItem) {
+        tags("SelectorAttribute", selector.attribute.map { [$0] } ?? [], in: item)
+        tags("SelectorSequencePointer", selector.sequencePointers, in: item)
+        if !selector.sequencePointerPrivateCreators.isEmpty {
+            builder.set("SelectorSequencePointerPrivateCreator", selector.sequencePointerPrivateCreators, in: item)
+        }
+        tags("FunctionalGroupPointer", selector.functionalGroupPointer.map { [$0] } ?? [], in: item)
+        text("FunctionalGroupPrivateCreator", selector.functionalGroupPrivateCreator, in: item)
+        text("SelectorAttributePrivateCreator", selector.privateCreator, in: item)
+        int("SelectorValueNumber", selector.valueNumber, in: item)
     }
 
     func write(_ set: DICOMHangingProtocol.ImageSet, in item: DataItem) {
@@ -1163,7 +1174,7 @@ private final class HangingWriter {
         })
         builder.sequence("SortingOperationsSequence", in: item, items: set.sorts.map { sort in
             { sortItem in
-                self.write(sort.selector, in: sortItem)
+                self.writeAttribute(of: sort.selector, in: sortItem)
                 self.text("SortByCategory", sort.category, in: sortItem)
                 self.builder.set("SortingDirection", sort.direction.rawValue, in: sortItem)
             }

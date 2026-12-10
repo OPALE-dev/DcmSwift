@@ -137,6 +137,27 @@ final class DcmSwiftHangingProtocolTests: XCTestCase {
         XCTAssertEqual(read, hp)
     }
 
+    /// An Item of Sorting Operations Sequence has Selector Attribute, its context and Selector Value
+    /// Number, but no Selector Attribute VR and no value (PS3.3 Table C.23.3-1): a sort selector
+    /// given with them is written without them, and the protocol stays valid.
+    func testASortHasNoSelectorAttributeVR() throws {
+        var hp = mammography()
+        hp.displaySets[0].sorts = [HP.SortingOperation(selector: HP.Selector(attribute: 0x0020_0013, vr: "IS", valueNumber: 1,
+                                                                             values: .texts(["1"])))]
+        let dataSet = hp.makeDataSet()
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+        let displaySet = try XCTUnwrap(dataSet.sequence(forTagName: "DisplaySetsSequence")?.items.first)
+        let sort = try XCTUnwrap(displaySet.element(withName: "SortingOperationsSequence") as? DataSequence)
+        let item = try XCTUnwrap(sort.items.first)
+        XCTAssertNotNil(item.element(withName: "SelectorAttribute"))
+        XCTAssertNotNil(item.element(withName: "SelectorValueNumber"))
+        XCTAssertNil(item.element(withName: "SelectorAttributeVR"))
+        XCTAssertNil(item.element(withName: "SelectorISValue"))
+        let read = try XCTUnwrap(HP(dataSet: dataSet))
+        XCTAssertEqual(read.displaySets[0].sorts, [HP.SortingOperation(selector: HP.Selector(attribute: 0x0020_0013, valueNumber: 1))])
+    }
+
     /// A deviant protocol is read as far as it goes, its deviations reported.
     func testDeviationsAreReportedNotRefused() throws {
         var hp = mammography()
