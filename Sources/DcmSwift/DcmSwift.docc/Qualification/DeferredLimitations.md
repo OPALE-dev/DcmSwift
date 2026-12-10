@@ -111,7 +111,7 @@ conformance without that evidence.
   Lossless, Deflated Image Frame Compression, JPEG Lossless, JPEG
   Baseline/Extended, and JPEG-LS are implemented in Swift; JPEG 2000 and HTJ2K
   use the vendored OpenJPEG 2.5.4 (decoding, JPEG 2000 encoding) and OpenJPH
-  0.32.0 (HTJ2K encoding). JPEG XL uses libjxl 0.12.0, with Brotli and skcms. OpenJPH is
+  0.33.0 (HTJ2K encoding). JPEG XL uses libjxl 0.12.0, with Brotli and skcms. OpenJPH is
   built without its SIMD variants, which
   need per-file compiler flags that SwiftPM does not allow. AVC and HEVC
   pictures are not decoded: `DICOMVideoStream` gives their elementary
@@ -119,11 +119,17 @@ conformance without that evidence.
   decoded in Swift by `DICOMMPEG2Decoder` (see Video streams).
 - HTJ2K is disabled by default (`DICOMCapabilities.isHTJ2KEnabled`, whose
   initial value is `DICOMCapabilities.isHTJ2KEnabledByDefault`). HTJ2K is
-  encoded by the OpenJPH 0.32.0 encoder and decoded by the HT block decoder
-  of OpenJPEG 2.5.4 (`ht_dec.c`). DcmSwift never calls the OpenJPH decoder,
-  which has a publicly reported heap out-of-bounds write without a corrected
-  release; the switch keeps the HTJ2K code of both libraries out of reach
-  until the application opts in. While disabled:
+  encoded by the OpenJPH 0.33.0 encoder and decoded by the HT block decoder
+  of OpenJPEG 2.5.4 (`ht_dec.c`). DcmSwift never calls the OpenJPH decoder.
+  OpenJPH 0.33.0 corrects its heap out-of-bounds write on one-row
+  code-blocks (CVE-2026-111151, upstream pull request 415); OpenJPEG's
+  `ht_dec.c` bounds the same second-row writes by the code-block height.
+  HTJ2K stays disabled because upstream issue 273, a heap corruption in the
+  generic (non-SIMD) block encoder on Apple silicon reported against 0.26.3
+  and 0.27.0, is open without a cause or a correction; the allocator and
+  block encoder it points to are unchanged in 0.33.0, and a third party did
+  not reproduce it. The switch keeps the HTJ2K code of both libraries out of
+  reach until the application opts in. While disabled:
   - `DICOMCapabilities.transferSyntax(_:)` reports neither decoding nor
     encoding for .201 to .205, and `DICOMCodecRegistry` returns no built-in
     decoder for them; decoders registered by the application still apply;

@@ -37,14 +37,16 @@ public enum DICOMCapabilities {
     /// starts as ``isHTJ2KEnabledByDefault``.
     ///
     /// The HTJ2K codec relies on two vendored C libraries:
-    /// - encoding uses OpenJPH 0.32.0, through its encoder only; DcmSwift
+    /// - encoding uses OpenJPH 0.33.0, through its encoder only; DcmSwift
     ///   never calls the OpenJPH decoder;
     /// - decoding uses the HT block decoder of OpenJPEG 2.5.4, as for any
     ///   JPEG 2000 codestream.
     ///
-    /// OpenJPH has a publicly reported heap out-of-bounds write in its HTJ2K
-    /// decoder, without a corrected release. That decoder is not reachable
-    /// from DcmSwift; the switch keeps the HTJ2K code of both libraries out of
+    /// OpenJPH 0.33.0 corrects the heap out-of-bounds write of its HTJ2K
+    /// decoder (CVE-2026-111151), which DcmSwift never called. A report of
+    /// heap corruption in the OpenJPH generic block encoder, the one DcmSwift
+    /// builds and runs, is still open upstream without a cause or a
+    /// correction. The switch keeps the HTJ2K code of both libraries out of
     /// reach of the application's data until it opts in, typically once at
     /// startup.
     ///

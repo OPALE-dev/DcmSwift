@@ -80,7 +80,7 @@ Progress so far:
   DCT and predictive lossless processes;
 - [x] JPEG 2000 (.90, .91) and HTJ2K (.201 to .203) decode through the vendored
   OpenJPEG 2.5.4; JPEG 2000 encodes with OpenJPEG and HTJ2K with the vendored
-  OpenJPH 0.32.0;
+  OpenJPH 0.33.0;
 - [x] JPEG-LS Lossless and Near-Lossless (.80, .81) decode and encode in Swift,
   pass the T.87 conformance suite, and encode byte for byte like CharLS;
 - [x] retired hierarchical JPEG syntaxes .59 to .66 decode per T.81 Annex J

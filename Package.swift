@@ -73,7 +73,7 @@ let package = Package(
                 .linkedLibrary("m", .when(platforms: [.linux])),
                 .linkedLibrary("pthread", .when(platforms: [.linux]))
             ]),
-        // OpenJPH 0.32.0, generic (non-SIMD) sources vendored unchanged, behind a
+        // OpenJPH 0.33.0, generic (non-SIMD) sources vendored unchanged, behind a
         // C interface (see Sources/COpenJPH/README.DcmSwift.md).
         .target(
             name: "COpenJPH",

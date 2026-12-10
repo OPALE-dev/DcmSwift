@@ -136,7 +136,7 @@ byte order.
 ### Pixel Data codecs
 
 Built-in codecs are written in Swift, except JPEG 2000, HTJ2K, and JPEG XL,
-which use the vendored OpenJPEG 2.5.4, OpenJPH 0.32.0, and libjxl 0.12.0.
+which use the vendored OpenJPEG 2.5.4, OpenJPH 0.33.0, and libjxl 0.12.0.
 Other codecs can be registered through `DICOMCodecRegistry`. UIDs starting with
 a dot abbreviate `1.2.840.10008.1.2`.
 
@@ -159,8 +159,9 @@ a dot abbreviate `1.2.840.10008.1.2`.
 
 ¹ Disabled by default. HTJ2K is encoded by the OpenJPH encoder and decoded by
 the HT block decoder of OpenJPEG; DcmSwift never calls the OpenJPH decoder,
-which has a publicly reported heap out-of-bounds write without a corrected
-release. Until the application opts in, HTJ2K frames are neither
+whose heap out-of-bounds write (CVE-2026-111151) OpenJPH 0.33.0 corrects. A
+report of heap corruption in the OpenJPH generic block encoder, which DcmSwift
+runs, is still open upstream without a cause or a correction. Until the application opts in, HTJ2K frames are neither
 decoded, encoded, rendered, nor transcoded, and codestreams that use HT
 code-blocks are refused before OpenJPEG reads them, whatever their Transfer
 Syntax. HTJ2K instances are still read, written, stored, and exchanged with
@@ -316,7 +317,7 @@ All dependencies are resolved by Swift Package Manager, except the system
 | [swift-argument-parser](https://github.com/apple/swift-argument-parser) | Command-line tools |
 | [swift-html](https://github.com/pointfreeco/swift-html) | HTML rendering of Structured Reports |
 | [swift-docc-plugin](https://github.com/swiftlang/swift-docc-plugin) | Documentation |
-| OpenJPEG 2.5.4, OpenJPH 0.32.0, libjxl 0.12.0 | JPEG 2000, HTJ2K, and JPEG XL codecs, vendored in `Sources` |
+| OpenJPEG 2.5.4, OpenJPH 0.33.0, libjxl 0.12.0 | JPEG 2000, HTJ2K, and JPEG XL codecs, vendored in `Sources` |
 | System `zlib` | Deflate transfer syntaxes |
 
 ## Contributing

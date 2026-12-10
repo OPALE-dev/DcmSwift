@@ -4,7 +4,7 @@ import COpenJPH
 
 /// JPEG 2000 (ISO/IEC 15444-1) and High-Throughput JPEG 2000 (ISO/IEC
 /// 15444-15) Image Compression through the vendored OpenJPEG 2.5.4 and
-/// OpenJPH 0.32.0.
+/// OpenJPH 0.33.0.
 ///
 /// Decoding (OpenJPEG) covers the Part 1 syntaxes .90 and .91, the Part 2
 /// multi-component syntaxes .92 and .93, and the HTJ2K syntaxes .201, .202,
