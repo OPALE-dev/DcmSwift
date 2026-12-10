@@ -405,6 +405,11 @@ public final class DICOMwebClient: Sendable {
         return response
     }
 
+    /// A GET of `target`, appended to the Base URI.
+    func get(_ target: String, accept: String) async throws -> HTTPClientResponse {
+        try await execute(.GET, target, accept: accept)
+    }
+
     private func parts<T: Sendable>(
         _ target: String, accept: String, transform: @escaping @Sendable (DICOMwebMultipart.Part) throws -> T
     ) -> AsyncThrowingStream<T, Error> {

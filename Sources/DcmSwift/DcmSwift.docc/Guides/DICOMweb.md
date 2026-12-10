@@ -31,6 +31,28 @@ let response = try await client.store(files: urls)
 print(response.stored.count, response.failed.count)
 ```
 
+An origin server that only has the URI Service (WADO-URI, PS3.18 9) is asked
+for one object at a time, by a client whose Base URI is the URL of that
+service:
+
+```swift
+let wado = DICOMwebClient(baseURI: "https://pacs.example.org/wado")
+let object = try await wado.retrieveURI(DICOMwebURIRequest(
+    studyUID: studyUID, seriesUID: seriesUID, objectUID: instanceUID,
+    contentType: [.dicom], transferSyntax: "1.2.840.10008.1.2.4.70"))
+try object.data.write(to: file)
+
+var preview = DICOMwebURIRequest(studyUID: studyUID, seriesUID: seriesUID, objectUID: instanceUID,
+                                 contentType: [.jpeg])
+preview.rows = 256
+preview.windowCenter = 40
+preview.windowWidth = 400
+let jpeg = try await wado.retrieveURI(preview).data
+```
+
+``DICOMwebOriginServer`` answers the same requests on `wado` below its base
+path, and on the base path itself.
+
 A client that trusts its own authorities, or presents a client certificate,
 runs within `withTLS`, which shuts its HTTP client down after; its chain is
 checked by BoringSSL, as for DIMSE:

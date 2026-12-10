@@ -16,7 +16,7 @@ Move destinations and Storage Commitment callback destinations use repeated
 the certificate, key, and client-CA options.
 
 With `--http-port`, the storage directory is also served over DICOMweb
-(QIDO-RS, WADO-RS, STOW-RS) under `--http-base-path` (default `/dicomweb`), over
+(QIDO-RS, WADO-RS, STOW-RS, and WADO-URI on `wado`) under `--http-base-path` (default `/dicomweb`), over
 HTTPS when the TLS certificate options are given. `--http-public-origin` sets
 the scheme and authority used in Retrieve URLs behind a reverse proxy:
 

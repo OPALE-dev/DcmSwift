@@ -273,6 +273,7 @@ Images test material).
 - [x] DICOMweb Studies Service: QIDO-RS, WADO-RS, STOW-RS, media types,
   multipart streaming, rendered retrieval, and standard error payloads, as
   user agent and origin server, checked against dicomweb-client and Orthanc;
+  the URI Service (WADO-URI) as user agent and origin server;
   other PS3.18 services and the items of the limitations register remain;
 - [x] JPIP Referenced Pixel Data (.94, .95, and HTJ2K .204, .205; PS3.5 A.6,
   A.7, A.11, A.12, 8.4.1): the Pixel Data Provider URL (0028,7FE0) is resolved

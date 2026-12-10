@@ -514,6 +514,13 @@ conformance without that evidence.
 - A Storage Commitment result that cannot be delivered is retried by
   `DICOMStorageCommitmentOutbox`; `DcmServer` keeps the pending results in
   memory, so they are lost if it stops.
+- WADO-URI (PS3.18 9): a multi-frame image has no default rendering (no
+  animated GIF or video): it is returned as `application/dicom` unless
+  `frameNumber` names a frame. `anonymize`, `presentationUID`, and
+  `presentationSeriesUID` are refused with 501; `annotation` and `charset`
+  are ignored; `windowCenter` and `windowWidth` apply a linear window only.
+  The service is not described in the WADL of Retrieve Capabilities, and the
+  user agent has not been checked against an independent origin server.
 - DICOMweb (PS3.18): Studies and Worklist (UPS-RS) origin services are implemented.
   UPS-RS has JSON/XML HTTP operations and WebSocket Event reports, but no
   dedicated client SDK or replay queue. The native WebSocket server requires

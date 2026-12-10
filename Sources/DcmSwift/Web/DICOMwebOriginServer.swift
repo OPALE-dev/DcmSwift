@@ -101,7 +101,7 @@ public struct DICOMwebServerConfiguration: Sendable {
 
 /// The Studies Service of PS3.18 chapter 10 over DICOMweb services:
 /// Search (QIDO-RS), Retrieve (WADO-RS), Store (STOW-RS), and Retrieve
-/// Capabilities. It turns requests into responses; `DICOMwebServer` carries
+/// Capabilities, and the URI Service of chapter 9 (WADO-URI). It turns requests into responses; `DICOMwebServer` carries
 /// them over HTTP.
 public struct DICOMwebOriginServer: Sendable {
     public let configuration: DICOMwebServerConfiguration
@@ -131,6 +131,7 @@ public struct DICOMwebOriginServer: Sendable {
             remoteAddress: remoteAddress, headers: request.headers, peerCertificate: peerCertificate, baseURI: baseURI)
         do {
             guard let relative = relativePath(request.path) else { return Self.report(404, "No such resource") }
+            if isURIRequest(request, relative: relative) { return try await uriResponse(request, context) }
             if relative.isEmpty || relative == ["/"] || relative.allSatisfy(\.isEmpty) {
                 guard request.method == "OPTIONS" else { return Self.report(405, "Use OPTIONS", allow: "OPTIONS") }
                 return capabilities(baseURI)
