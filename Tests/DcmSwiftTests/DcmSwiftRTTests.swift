@@ -486,7 +486,14 @@ final class DcmSwiftRTTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(synthetic["EXTERNAL"]?.volume), 54.000247, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(synthetic["PTV"]?.volume), 6.000085, accuracy: 0.01)
         XCTAssertEqual(synthetic["PTV"]?.planes.count, 3)
-        let pydicom = try rois("Resources/RT/rt_RTSTRUCT.2.16.840.1.113669.2.931128.509887832.20120106104805.776010.dcm")
+        // The pydicom file is in Resources/, which git ignores: present in a full working copy, absent on CI.
+        let pydicomPath = "Resources/RT/rt_RTSTRUCT.2.16.840.1.113669.2.931128.509887832.20120106104805.776010.dcm"
+        let pydicomURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(pydicomPath)
+        guard Bundle.module.url(forResource: pydicomPath, withExtension: nil) != nil
+                || FileManager.default.fileExists(atPath: pydicomURL.path) else {
+            throw XCTSkip("the pydicom RT Structure Set is not in this working copy (Tests/DcmSwiftTests/Resources is not versioned)")
+        }
+        let pydicom = try rois(pydicomPath)
         XCTAssertEqual(try XCTUnwrap(pydicom["External"]?.volume), 5868.9570, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(pydicom["GTV"]?.volume), 40.4452, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(pydicom["OAR"]?.volume), 26.3642, accuracy: 0.01)
