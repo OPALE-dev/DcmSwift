@@ -51,8 +51,17 @@ public class DicomFile {
     
     
     /// Why reading stopped before the end of the file, for a file read with
-    /// ``init(tolerantlyReadingPath:transferSyntax:bulkDataLoadingPolicy:)``; nil when the whole file was read.
+    /// ``init(tolerantlyReadingPath:transferSyntax:bulkDataLoadingPolicy:resynchronizing:)``; nil when the whole file was read.
     public private(set) var readFailure: DicomReadFailure?
+
+    /// The runs of bytes stepped over to resume reading after a Data Element
+    /// that could not be read, for a file read with `resynchronizing` set;
+    /// see ``DicomInputStream/resynchronizes``.
+    public var skippedRanges: [DicomSkippedRange] { dataset?.skippedRanges ?? [] }
+
+    /// Whether every byte of the file was read into its data set: reading
+    /// neither stopped early nor stepped over any byte.
+    public var isReadCompletely: Bool { readFailure == nil && skippedRanges.isEmpty }
 
     /**
      Loads a DICOM file as far as it can be read.
@@ -71,13 +80,18 @@ public class DicomFile {
         - bulkDataLoadingPolicy: whether large binary Values (Pixel Data,
           its Fragments, OB or OW Values) are read now, or kept as their
           offset and length and read from the file when first used.
+        - resynchronizing: whether reading resumes at the next plausible
+          Data Element after one that cannot be read; the bytes stepped
+          over are in ``skippedRanges``, and ``readFailure`` is nil unless
+          reading stopped for good. See ``DicomInputStream/resynchronizes``.
      - Throws: ``DicomReadFailure`` when the file does not exist or when no
        data element could be read from it.
      */
     public init(
         tolerantlyReadingPath filepath: String,
         transferSyntax: TransferSyntax? = nil,
-        bulkDataLoadingPolicy: DICOMBulkDataLoadingPolicy = .eager
+        bulkDataLoadingPolicy: DICOMBulkDataLoadingPolicy = .eager,
+        resynchronizing: Bool = false
     ) throws {
         guard FileManager.default.fileExists(atPath: filepath) else {
             throw DicomReadFailure(offset: 0, tag: nil, diagnostic: DICOMDiagnostic(.noSuchFile))
@@ -87,6 +101,7 @@ public class DicomFile {
         let inputStream = DicomInputStream(filePath: filepath)
         inputStream.imposedTransferSyntax = transferSyntax
         inputStream.bulkDataLoadingPolicy = bulkDataLoadingPolicy
+        inputStream.resynchronizes = resynchronizing
         let (dataSet, failure) = inputStream.readPartialDataset()
         if let failure, dataSet.allElements.isEmpty {
             throw failure

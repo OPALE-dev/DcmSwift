@@ -33,6 +33,10 @@ public class DataSet: DicomObject {
     /// TIFF header in a dual-format file, PS3.10 7.1).
     public var preamble:Data?
     public var isCorrupted:Bool                     = false
+    /// The runs of bytes the reader stepped over to resume reading after a
+    /// Data Element it could not read, in the order of the file; empty
+    /// unless ``DicomInputStream/resynchronizes`` was set and used.
+    public internal(set) var skippedRanges:[DicomSkippedRange] = []
     public private(set) var characterSet:DICOMCharacterSet = .defaultRepertoire
     
     public var metaInformationHeaderElements:[DataElement]  = []

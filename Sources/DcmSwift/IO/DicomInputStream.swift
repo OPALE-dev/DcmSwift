@@ -23,7 +23,23 @@ public class DicomInputStream: OffsetInputStream {
     /// the data set's ``DataSet/transferSyntax`` is the one used, and must
     /// be one whose data set DcmSwift reads (``TransferSyntax/capability``).
     public var imposedTransferSyntax: TransferSyntax?
-
+    /// Whether ``readPartialDataset(headerOnly:withoutPixelData:enforceVR:)``
+    /// goes on after a Data Element it cannot read: the next plausible
+    /// element of the data set is looked for, reading resumes there, and the
+    /// bytes in between are kept as a ``DicomSkippedRange`` in
+    /// ``skippedRanges``. Nothing is repaired, and never silently.
+    ///
+    /// An element is plausible when its tag is above the last one read
+    /// (PS3.5 7.1), its VR is one of PS3.5 6.2 in Explicit VR (in Implicit
+    /// VR, its tag is in the data dictionary), its Value fits in
+    /// the stream and is followed by the end of the stream or by another
+    /// such element; one of undefined length starts with an Item. After a
+    /// failure inside a Sequence, reading resumes only at the end of that
+    /// Sequence: its defined length, a Sequence Delimitation Item, or the
+    /// element found where an Item was expected. The search is bounded by
+    /// ``DicomReadLimits/maximumResynchronizationLength``; the File Meta
+    /// Information and a deflated data set are not resynchronized.
+    public var resynchronizes           = false
     private var decodedElementCount     = 0
     private var decodedItemCount        = 0
     private var decodedFragmentCount    = 0
@@ -40,6 +56,14 @@ public class DicomInputStream: OffsetInputStream {
     private var fileMetaIsImplicitVR    = false
     /// Set by `readPartialDataset`: keep what precedes an unreadable element.
     private var keepsPartialDataSet     = false
+    /// For the first failure: where its element starts, when it is not a
+    /// Sequence, and how deep in Sequences it was met.
+    private var failureStart: Int?
+    private var failureDepth            = 0
+
+    /// The runs of bytes stepped over by the last read, in the order of the
+    /// stream; see ``resynchronizes``.
+    public private(set) var skippedRanges: [DicomSkippedRange] = []
 
     /// Why the last read stopped before the end of the stream, or nil when it
     /// did not. Only the first failure is kept: what follows it is not read.
@@ -89,6 +113,9 @@ public class DicomInputStream: OffsetInputStream {
         self.open()
         defer { self.close() }
         readFailure = nil
+        failureStart = nil
+        failureDepth = 0
+        skippedRanges = []
         checkedFileMetaVR = false
         fileMetaIsImplicitVR = false
         decodedElementCount = 0
@@ -167,6 +194,8 @@ public class DicomInputStream: OffsetInputStream {
         dataset.byteOrder = byteOrder
         var fileMetaEndOffset: Int? = nil
         var shouldInflateDataSet = false
+        // The highest tag read in the data set, to resume reading above it.
+        var lastTag: UInt32 = 0
     
         // read elements to fill the dataset
         while(stream.hasBytesAvailable && offset < total && !dataset.isCorrupted) {
@@ -182,6 +211,11 @@ public class DicomInputStream: OffsetInputStream {
             if hasPreamble && (fileMetaEndOffset == nil || offset < fileMetaEndOffset!) {
                 order = .LittleEndian
             }
+            let canResynchronize = resynchronizes && keepsPartialDataSet && !shouldInflateDataSet
+                && (hasPreamble
+                    ? dataset.transferSyntax != nil && (fileMetaEndOffset == nil || elementStart >= fileMetaEndOffset!)
+                    : true)
+            let validationsBefore = dataset.internalValidations.count
             
             let readElement = readDataElement(dataset: dataset, parent: nil, vrMethod: vrMethod, order: order)
             checksImplicitVR = false
@@ -238,10 +272,18 @@ public class DicomInputStream: OffsetInputStream {
                 if dataset.isCorrupted, keepsPartialDataSet, newElement is DataSequence {
                     dataset.add(element: newElement)
                 }
+                if dataset.isCorrupted, canResynchronize, newElement.group != DicomConstants.metaInformationGroup,
+                   resumeReading(after: newElement, startingAt: elementStart, above: lastTag, validationsBefore: validationsBefore) {
+                    if newElement is DataSequence { lastTag = max(lastTag, Self.number(of: newElement.tag)) }
+                    continue
+                }
 
                 // append element to sub-datasets, if everything is OK
                 if !dataset.isCorrupted {
                     dataset.add(element: newElement)
+                    if newElement.group != DicomConstants.metaInformationGroup {
+                        lastTag = max(lastTag, Self.number(of: newElement.tag))
+                    }
 
                     if shouldInflateDataSet,
                        let fileMetaEndOffset,
@@ -270,6 +312,10 @@ public class DicomInputStream: OffsetInputStream {
             } else if offset <= elementStart {
                 // Nothing could be read: stop instead of retrying forever.
                 let diagnostic = DICOMDiagnostic(.unreadableElement, "\(elementStart)")
+                if canResynchronize, !dataset.isCorrupted,
+                   resumeReading(after: nil, startingAt: elementStart, above: lastTag, validationsBefore: validationsBefore) {
+                    continue
+                }
                 recordFailure(DicomReadFailure(offset: elementStart, tag: nil, diagnostic: diagnostic))
                 throw StreamError.datasetIsCorrupted(message: diagnostic.description)
             }
@@ -280,6 +326,8 @@ public class DicomInputStream: OffsetInputStream {
         }
         
         dataset.sortElements()
+        // Read to its end, but not whole: bytes were stepped over.
+        if !skippedRanges.isEmpty { dataset.isCorrupted = true }
         
         return dataset
     }
@@ -294,6 +342,11 @@ public class DicomInputStream: OffsetInputStream {
      precede the unreadable one, and a Sequence with the Items it holds before
      the failure. What follows the failure is not read, and the data set is
      marked ``DataSet/isCorrupted``.
+
+     With ``resynchronizes`` set, reading resumes at the next plausible Data
+     Element: the bytes stepped over are in ``skippedRanges`` and in
+     ``DataSet/skippedRanges``, the data set is still marked corrupted, and
+     the failure returned is nil unless reading stopped for good further on.
 
      - Parameters:
         - headerOnly: only read the header. Default is set to false
@@ -326,6 +379,198 @@ public class DicomInputStream: OffsetInputStream {
 
     private func recordFailure(_ failure: DicomReadFailure) {
         if readFailure == nil { readFailure = failure }
+    }
+
+
+    // MARK: - Resynchronization
+
+    private static func number(of tag: DataTag) -> UInt32 {
+        UInt32(tag.code, radix: 16) ?? 0
+    }
+
+    /// Failures of a limit of ``DicomReadLimits``: reading does not go on.
+    private static let limitTemplates: Set<DICOMDiagnosticTemplate> = [
+        .elementCountExceeded, .lengthExceedsMaximum, .sequenceDepthExceeded, .itemLengthExceedsMaximum,
+        .itemCountExceeded, .fragmentCountExceeded,
+    ]
+
+    /// After a failure at the top level of the data set, looks for the next
+    /// plausible element, moves the stream to it and records the bytes
+    /// stepped over.
+    ///
+    /// - Parameters:
+    ///   - element: what the reader returned: the Sequence kept with the
+    ///     Items read before the failure, the element that failed, or nil.
+    ///   - elementStart: where that element starts.
+    ///   - lastTag: the highest tag read before it in the data set.
+    ///   - validationsBefore: the count of results of the data set before
+    ///     the element was read: its fatal result is replaced by the finding.
+    /// - Returns: whether reading resumes; if not, nothing has changed.
+    private func resumeReading(
+        after element: DataElement?,
+        startingAt elementStart: Int,
+        above lastTag: UInt32,
+        validationsBefore: Int
+    ) -> Bool {
+        guard skippedRanges.count < limits.maximumResynchronizationCount else { return false }
+        let failure = readFailure
+            ?? DicomReadFailure(offset: elementStart, tag: nil, diagnostic: DICOMDiagnostic(.unreadableElement, "\(elementStart)"))
+        guard !Self.limitTemplates.contains(failure.diagnostic.template) else { return false }
+
+        var skipStart = elementStart
+        var searchStart = elementStart + 1
+        var lowerBound = lastTag
+        var sequenceEnd: Int?
+        var afterSequence = false
+        if let sequence = element as? DataSequence {
+            // Inside a Sequence: what was read of it is kept, and reading
+            // resumes only where the Sequence ends.
+            afterSequence = true
+            let expectedItem = failure.diagnostic.template == .expectedItemTag
+            skipStart = failureStart ?? (expectedItem ? failure.offset - 8 : failure.offset)
+            skipStart = min(max(skipStart, sequence.dataOffset), total)
+            searchStart = expectedItem && failureDepth == 1 ? skipStart : skipStart + 1
+            lowerBound = max(lastTag, Self.number(of: sequence.tag))
+            if sequence.length >= 0, sequence.dataOffset + sequence.length <= total {
+                sequenceEnd = sequence.dataOffset + sequence.length
+            }
+            if expectedItem, failureDepth == 1 { sequenceEnd = skipStart }
+        }
+
+        guard let found = nextPlausibleElement(
+            from: searchStart, above: lowerBound, afterSequence: afterSequence, sequenceEnd: sequenceEnd),
+              reposition(to: found.offset) else { return false }
+
+        let skipped = DicomSkippedRange(
+            range: min(skipStart, found.offset)..<found.offset,
+            tag: failure.tag,
+            resumeTag: String(format: "%08x", found.tag),
+            reason: failure.diagnostic
+        )
+        skippedRanges.append(skipped)
+        dataset.skippedRanges.append(skipped)
+        // The fatal result of the element becomes the finding of the range.
+        if dataset.internalValidations.count > validationsBefore {
+            dataset.internalValidations.removeSubrange(validationsBefore...)
+        }
+        dataset.internalValidations.append(ValidationResult(skipped, diagnostic: skipped.diagnostic, severity: .Error))
+        Logger.warning(skipped.description)
+        readFailure = nil
+        failureStart = nil
+        failureDepth = 0
+        dataset.isCorrupted = false
+        return true
+    }
+
+    /// The first offset from `start`, within the search limit, where a
+    /// plausible element of the data set begins, and its tag.
+    private func nextPlausibleElement(
+        from start: Int,
+        above lowerBound: UInt32,
+        afterSequence: Bool,
+        sequenceEnd: Int?
+    ) -> (offset: Int, tag: UInt32)? {
+        guard start >= 0, total - start >= 8 else { return nil }
+        let window = Swift.min(limits.maximumResynchronizationLength, total - start)
+        // The bytes searched, with those before them that may hold a
+        // Sequence Delimitation Item and those after that end a header.
+        let bufferStart = Swift.max(0, start - 8)
+        guard window > 0,
+              let data = bytes(at: bufferStart, length: Swift.min(start - bufferStart + window + 12, total - bufferStart))
+        else { return nil }
+        let buffer = [UInt8](data)
+        let bigEndian = byteOrder == .BigEndian
+        let explicit = vrMethod == .Explicit
+
+        func fetch(_ position: Int, _ count: Int) -> ArraySlice<UInt8>? {
+            guard position >= 0, count <= total - position else { return nil }
+            let local = position - bufferStart
+            if local >= 0, local + count <= buffer.count {
+                return buffer[local..<local + count]
+            }
+            return bytes(at: position, length: count).map { [UInt8]($0)[...] }
+        }
+        func u16(_ b: ArraySlice<UInt8>, _ at: Int) -> UInt32 {
+            let i = b.startIndex + at
+            return bigEndian ? UInt32(b[i]) << 8 | UInt32(b[i + 1]) : UInt32(b[i + 1]) << 8 | UInt32(b[i])
+        }
+        func u32(_ b: ArraySlice<UInt8>, _ at: Int) -> UInt32 {
+            bigEndian ? u16(b, at) << 16 | u16(b, at + 2) : u16(b, at + 2) << 16 | u16(b, at)
+        }
+
+        /// The tag of a plausible element header at `position`, and where
+        /// its Value ends (nil for an undefined length).
+        func header(at position: Int, above bound: UInt32, resuming: Bool = true) -> (tag: UInt32, valueStart: Int, valueEnd: Int?)? {
+            guard let b = fetch(position, 8) else { return nil }
+            let group = u16(b, 0), number = u16(b, 2)
+            let tag = group << 16 | number
+            guard tag > bound, group > 0x0002, group < 0xFFFE else { return nil }
+            let isPrivate = group % 2 == 1
+            let isPixelData = tag == 0x7FE0_0010
+            // A private tag is a group length, a Private Creator or an
+            // element of a reserved block (PS3.5 7.8.1).
+            if isPrivate { guard number == 0 || (0x0010...0x00FF).contains(number) || number >= 0x1000 else { return nil } }
+            var valueStart = position + 8
+            let length: UInt32
+            let mayBeUndefined: Bool
+            if explicit {
+                let first = b[b.startIndex + 4], second = b[b.startIndex + 5]
+                guard (0x41...0x5A).contains(first), (0x41...0x5A).contains(second),
+                      let vr = DicomSpec.vr(for: String(decoding: [first, second], as: UTF8.self)) else { return nil }
+                switch vr {
+                case .OB, .OD, .OF, .OL, .OV, .OW, .SQ, .SV, .UC, .UN, .UR, .UT, .UV:
+                    guard b[b.startIndex + 6] == 0, b[b.startIndex + 7] == 0, let l = fetch(position + 8, 4) else { return nil }
+                    length = u32(l, 0)
+                    valueStart = position + 12
+                    mayBeUndefined = vr == .SQ || vr == .UN || (isPixelData && (vr == .OB || vr == .OW))
+                default:
+                    length = u16(b, 6)
+                    mayBeUndefined = false
+                }
+                if number == 0 { guard vr == .UL, length == 4 else { return nil } }
+            } else {
+                // Implicit VR has no VR to check: reading resumes at a tag
+                // of the data dictionary only; a private one may follow it.
+                let known = DicomSpec.shared.vrsForTag(withCode: String(format: "%08x", tag))
+                guard !known.isEmpty || number == 0 || (isPrivate && !resuming) else { return nil }
+                length = u32(b, 4)
+                mayBeUndefined = known.contains(.SQ) || isPixelData || (known.isEmpty && isPrivate && number != 0)
+                if number == 0 { guard length == 4 else { return nil } }
+            }
+            if length == UInt32.max {
+                guard mayBeUndefined else { return nil }
+                return (tag, valueStart, nil)
+            }
+            guard Int(length) <= total - valueStart else { return nil }
+            return (tag, valueStart, valueStart + Int(length))
+        }
+
+        func isTag(_ b: ArraySlice<UInt8>, _ element: UInt32) -> Bool {
+            u16(b, 0) == 0xFFFE && u16(b, 2) == element
+        }
+
+        for position in start..<start + window {
+            if afterSequence {
+                // Only where the Sequence ends: at its defined length, or
+                // after a Sequence Delimitation Item.
+                var ends = position == sequenceEnd
+                if !ends, position >= 8, let b = fetch(position - 8, 8) {
+                    ends = isTag(b, 0xE0DD) && u32(b, 4) == 0
+                }
+                guard ends else { continue }
+            }
+            guard let candidate = header(at: position, above: lowerBound) else { continue }
+            if let valueEnd = candidate.valueEnd {
+                // Followed by the end of the stream, or its padding, or by
+                // another plausible element.
+                if total - valueEnd >= 8, header(at: valueEnd, above: candidate.tag, resuming: false) == nil { continue }
+            } else {
+                // An undefined length starts with an Item, or ends at once.
+                guard let b = fetch(candidate.valueStart, 4), isTag(b, 0xE000) || isTag(b, 0xE0DD) else { continue }
+            }
+            return (position, candidate.tag)
+        }
+        return nil
     }
 
 
@@ -497,6 +742,10 @@ public class DicomInputStream: OffsetInputStream {
                 
         dataset.internalValidations.append(v)
         dataset.isCorrupted = true
+        if readFailure == nil {
+            failureStart = element is DataSequence ? nil : element.startOffset
+            failureDepth = sequenceDepth
+        }
         recordFailure(DicomReadFailure(offset: offset, tag: element.tag.code, diagnostic: diagnostic))
         
         Logger.error(diagnostic.description)
@@ -901,6 +1150,12 @@ public class DicomInputStream: OffsetInputStream {
                     ) else {
                         return fail(DICOMDiagnostic(.unreadableElementInUndefinedLengthItem))
                     }
+                    if self.dataset.isCorrupted {
+                        // What was read of a nested Sequence is kept; the
+                        // element that failed is not, and nothing after it.
+                        if element is DataSequence { item.elements.append(element) }
+                        return false
+                    }
                     item.elements.append(element)
                 }
             } else {
@@ -920,6 +1175,10 @@ public class DicomInputStream: OffsetInputStream {
                         order: byteOrder
                     ) else {
                         return fail(DICOMDiagnostic(.unreadableElementInDefinedLengthItem))
+                    }
+                    if self.dataset.isCorrupted {
+                        if element is DataSequence { item.elements.append(element) }
+                        return false
                     }
                     guard offset > previousOffset, offset <= itemEnd else {
                         return fail(DICOMDiagnostic(.elementCrossesItem))

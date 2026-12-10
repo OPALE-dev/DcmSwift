@@ -45,10 +45,19 @@ conformance without that evidence.
 - Reads are compared with pydicom through the DICOM JSON Model
   (`Scripts/crosscheck/pydicom_json.py`); DCMTK and GDCM comparisons, and
   comparisons of written files, remain to do.
-- A partial read stops at the first unreadable element: nothing after it is
-  read, even when the following elements could be resynchronized, and the
-  unreadable element is dropped where pydicom may keep it with a truncated
-  value. `DicomFile.init(forPath:)` still rejects such files.
+- A partial read stops at the first unreadable element unless
+  resynchronization is asked for; the unreadable element is dropped where
+  pydicom may keep it with a truncated value. `DicomFile.init(forPath:)`
+  still rejects such files.
+- Resynchronization resumes at elements of the data set only: after a
+  failure inside an Item, the rest of the enclosing Sequence is stepped
+  over, not the rest of the Item alone. After a failure in a nested Sequence
+  of undefined length, an inner Sequence Delimitation Item followed by a
+  plausible element of higher tag may be taken for the end of the outer
+  Sequence. An element followed by a second unreadable element is not a
+  place to resume. The File Meta Information and deflated data sets are not
+  resynchronized, and the search stops after
+  `DicomReadLimits.maximumResynchronizationLength` bytes.
 - Fuzzing is in-process mutation fuzzing (`DcmSwiftFuzzTests`), not
   coverage-guided: libFuzzer is not available in the Apple toolchain.
 - `DICOMDataSetComparison` pairs Sequence Items by position: an Item inserted

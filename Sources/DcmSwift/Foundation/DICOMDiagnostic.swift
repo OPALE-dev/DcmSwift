@@ -5,7 +5,7 @@ import Foundation
 /// ``description`` is the English message; ``formatted(_:)`` renders it
 /// with the templates of another language.
 ///
-/// Read failures (``DicomReadFailure``), encoding checks
+/// Read failures (``DicomReadFailure``, ``DicomSkippedRange``), encoding checks
 /// (``ValidationResult``), and IOD findings (``DICOMIODFinding``) carry one.
 public struct DICOMDiagnostic: Sendable, Equatable, CustomStringConvertible {
     /// An argument of a template: text shown as it is, such as a tag, a
@@ -144,6 +144,9 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     case fragmentCountExceeded = "Fatal, maximum Pixel Data fragment count exceeded (%1$@)"
     case undefinedFragmentLength = "Fatal, encapsulated Pixel Data items require defined lengths"
     case fragmentLengthOverflows = "Fatal, cannot read PixelSequence item length properly, decoded length at offset(%1$@) overflows (%2$@)"
+    /// A ``DicomSkippedRange``: the reason, a message itself, then the bytes
+    /// skipped, their first offset, the offset and the tag where reading resumed.
+    case skippedBytes = "%1$@: %2$@ bytes skipped from offset %3$@, not interpreted; reading resumed at offset %4$@ with %5$@ (PS3.5 7.1)"
 
     // MARK: Encoding (ValidationResult)
 

@@ -20,16 +20,21 @@ struct DcmPrint: ParsableCommand {
     @Flag(name: .shortAndLong, help: "Print what precedes an unreadable element, and why reading stopped on standard error (exit code 2)")
     var tolerant: Bool = false
 
+    @Flag(name: .shortAndLong, help: "With --tolerant, resume reading at the next plausible element after an unreadable one; the bytes skipped are listed on standard error (exit code 2)")
+    var resynchronize: Bool = false
+
     @Argument(help: "Path of DICOM file to print")
     var sourcePath: String
 
     mutating func run() throws {
         var readFailure: DicomReadFailure?
+        var skippedRanges: [DicomSkippedRange] = []
         let file: DicomFile?
-        if tolerant {
+        if tolerant || resynchronize {
             do {
-                file = try DicomFile(tolerantlyReadingPath: sourcePath)
+                file = try DicomFile(tolerantlyReadingPath: sourcePath, resynchronizing: resynchronize)
                 readFailure = file?.readFailure
+                skippedRanges = file?.skippedRanges ?? []
             } catch {
                 FileHandle.standardError.write(Data("\(sourcePath): \(error)\n".utf8))
                 throw ExitCode.failure
@@ -42,8 +47,13 @@ struct DcmPrint: ParsableCommand {
             throw ExitCode.failure
         }
         defer {
+            for skipped in skippedRanges {
+                FileHandle.standardError.write(Data("\(sourcePath): \(skipped)\n".utf8))
+            }
             if let readFailure {
                 FileHandle.standardError.write(Data("\(sourcePath): \(readFailure)\n".utf8))
+            }
+            if readFailure != nil || !skippedRanges.isEmpty {
                 DcmPrint.exit(withError: ExitCode(2))
             }
         }

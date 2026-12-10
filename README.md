@@ -114,7 +114,10 @@ from PS3.6 2026d.
 A malformed or truncated file can be read as far as possible with
 `DicomFile(tolerantlyReadingPath:)` or `DicomInputStream.readPartialDataset()`,
 which keep the elements read before the failure and report its offset and
-cause (`DcmPrint --tolerant`). A file whose declared Transfer Syntax is wrong
+cause (`DcmPrint --tolerant`). With `resynchronizing: true`, reading resumes at
+the next plausible element after one that cannot be read, and the bytes stepped
+over are reported as skipped ranges, never repaired (`DcmPrint --resynchronize`).
+A file whose declared Transfer Syntax is wrong
 can be read with another one (`DicomFile(tolerantlyReadingPath:transferSyntax:)`),
 the File Meta Information kept as written.
 Large binary Values can stay in the file until used
