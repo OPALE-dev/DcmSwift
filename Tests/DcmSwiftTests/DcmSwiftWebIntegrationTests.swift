@@ -196,7 +196,7 @@ final class DcmSwiftWebIntegrationTests: XCTestCase {
         do { _ = try await traced.metadata(study: "1.2.3"); XCTFail("expected 404") } catch {}
         // The server traces the end of an exchange after its last write.
         for _ in 0..<100 where serverTrace.exchanges.count < 4 || !serverTrace.exchanges.allSatisfy({ Self.exchange($0.events).ended }) {
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(nanoseconds: 20_000_000)
         }
 
         let client = clientTrace.exchanges.map { Self.exchange($0.events) }
@@ -264,7 +264,7 @@ final class DcmSwiftWebIntegrationTests: XCTestCase {
             XCTAssertEqual((search as? HTTPURLResponse)?.statusCode, 200)
         }
         for _ in 0..<100 where !serverTrace.exchanges.allSatisfy({ Self.exchange($0.events).ended }) {
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(nanoseconds: 20_000_000)
         }
         let posts = serverTrace.exchanges.map { Self.exchange($0.events) }.filter { $0.method == "POST" }
         XCTAssertEqual(posts.count, 12)

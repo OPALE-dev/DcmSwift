@@ -213,9 +213,14 @@ final class DcmSwiftCharacterSetTests: XCTestCase {
         let encoded = try XCTUnwrap(set.encode(text, vr: .PN))
         // Latin-1 is active initially; Greek is designated with ESC 02/13
         // 04/06 and Latin-1 is restored with ESC 02/13 04/01 at the end.
-        XCTAssertEqual(encoded, Data("Dupont^H".utf8) + Data([0xE9]) + Data("l".utf8) + Data([0xE8])
-            + Data("ne=".utf8) + Data([0x1B, 0x2D, 0x46, 0xC4, 0xE9, 0xEF, 0xED, 0xF5, 0xF3, 0xE9, 0xEF, 0xF2])
-            + Data([0x1B, 0x2D, 0x41]))
+        var expected = Data("Dupont^H".utf8)
+        expected.append(contentsOf: [0xE9])
+        expected.append(contentsOf: Data("l".utf8))
+        expected.append(contentsOf: [0xE8])
+        expected.append(contentsOf: Data("ne=".utf8))
+        expected.append(contentsOf: [0x1B, 0x2D, 0x46, 0xC4, 0xE9, 0xEF, 0xED, 0xF5, 0xF3, 0xE9, 0xEF, 0xF2])
+        expected.append(contentsOf: [0x1B, 0x2D, 0x41])
+        XCTAssertEqual(encoded, expected)
         XCTAssertEqual(set.decode(encoded, vr: .PN), text)
     }
 

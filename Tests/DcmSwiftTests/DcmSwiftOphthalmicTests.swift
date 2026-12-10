@@ -1,5 +1,4 @@
 import XCTest
-import simd
 @testable import DcmSwift
 
 /// Ophthalmic images (PS3.3 C.8.17.10.1, C.8.28.2, C.8.17.11, C.8.17.12): where the B-scans of a tomography lie

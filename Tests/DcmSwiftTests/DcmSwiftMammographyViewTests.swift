@@ -260,8 +260,8 @@ final class DcmSwiftMammographyViewTests: XCTestCase {
         XCTAssertEqual(read.deviations, [])
         // The table and the context groups of the bundled PS3.16 agree on the SNOMED CT concepts.
         let terminology = DICOMTerminology.shared
-        let known = Set((terminology.codes(in: 4014) + terminology.codes(in: 4015) + terminology.codes(in: 6014) + terminology.codes(in: 6016)
-                         + terminology.codes(in: 244)).map(\.value))
+        let groups: [Int] = [4014, 4015, 6014, 6016, 244]
+        let known = Set(groups.flatMap { terminology.codes(in: $0) }.map(\.value))
         for (value, entry) in DICOMLegacySNOMED.table {
             XCTAssertTrue(known.contains(entry.sct), "\(value) → \(entry.sct)")
             XCTAssertEqual(DICOMLegacySNOMED.snomedRT(of: DICOMCode(entry.sct, scheme: "SCT", meaning: ""))?.value, value)

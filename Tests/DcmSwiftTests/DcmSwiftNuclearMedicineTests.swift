@@ -183,9 +183,11 @@ final class DcmSwiftNuclearMedicineTests: XCTestCase {
         XCTAssertNil(quantitation.activity(ofModality: 12))
         // 60 projections of 20 s, then 30 of 25 s.
         let time = try quantitation.acquisitionTime()
-        XCTAssertEqual(time.seconds, 60 * 20 + 30 * 25, accuracy: 1e-9)
+        let seconds: Double = 60 * 20 + 30 * 25
+        XCTAssertEqual(time.seconds, seconds, accuracy: 1e-9)
         XCTAssertEqual(time.projections, 90)
-        XCTAssertEqual(time.frameDuration, (60 * 20_000 + 30 * 25_000) / 90, accuracy: 1e-9)
+        let frameDuration: Double = (60 * 20_000 + 30 * 25_000) / 90
+        XCTAssertEqual(time.frameDuration, frameDuration, accuracy: 1e-9)
         XCTAssertNotNil(quantitation.frames)
         // Not an NM image.
         let builder = DICOMDataSetBuilder()

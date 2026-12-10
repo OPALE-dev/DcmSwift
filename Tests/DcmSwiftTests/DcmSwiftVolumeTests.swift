@@ -171,7 +171,8 @@ final class DcmSwiftVolumeTests: XCTestCase {
         // A tube of radius 6 mm about an axis from (−8, −6, −4) to (8, 6, 4), closed at its end by a cap: tilted about every axis.
         let start = [-8.0, -6, -4], end = [8.0, 6, 4]
         let frame = try XCTUnwrap(DICOMAxisFrame(from: start, to: end, toward: [0, -1, 0]))
-        XCTAssertEqual(frame.length, (16.0 * 16 + 12 * 12 + 8 * 8).squareRoot(), accuracy: 1e-12)
+        let length: Double = 464.0.squareRoot() // 16² + 12² + 8²
+        XCTAssertEqual(frame.length, length, accuracy: 1e-12)
         for (a, b) in zip(frame.center, [0.0, 0, 0]) { XCTAssertEqual(a, b, accuracy: 1e-12) }
         // Orthonormal and right-handed; the first direction is the reference made orthogonal to the axis.
         func dot(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map(*).reduce(0, +) }

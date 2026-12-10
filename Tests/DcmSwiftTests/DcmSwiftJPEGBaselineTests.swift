@@ -142,8 +142,10 @@ final class DcmSwiftJPEGBaselineTests: XCTestCase {
         let width = 17, height = 13
         let pixels = (0..<(width * height)).flatMap { pixel -> [UInt8] in
             let x = pixel % width, y = pixel / width
-            return [UInt8((x * 13 + y * 7) & 255), UInt8((x * 3 + y * 19) & 255),
-                    UInt8((x * 23 + y * 5) & 255)]
+            let red: Int = (x * 13 + y * 7) & 255
+            let green: Int = (x * 3 + y * 19) & 255
+            let blue: Int = (x * 23 + y * 5) & 255
+            return [UInt8(red), UInt8(green), UInt8(blue)]
         }
         let description = DICOMPixelDescription(
             rows: height, columns: width, samplesPerPixel: 3, photometricInterpretation: .rgb,
@@ -304,8 +306,10 @@ final class DcmSwiftJPEGBaselineTests: XCTestCase {
         let width = 17, height = 13
         let pixels = (0..<(width * height)).flatMap { pixel -> [UInt8] in
             let x = pixel % width, y = pixel / width
-            return [UInt8((x * 13 + y * 7) & 255), UInt8((x * 3 + y * 19) & 255),
-                    UInt8((x * 23 + y * 5) & 255)]
+            let red: Int = (x * 13 + y * 7) & 255
+            let green: Int = (x * 3 + y * 19) & 255
+            let blue: Int = (x * 23 + y * 5) & 255
+            return [UInt8(red), UInt8(green), UInt8(blue)]
         }
         let description = DICOMPixelDescription(
             rows: height, columns: width, samplesPerPixel: 3, photometricInterpretation: .rgb,
