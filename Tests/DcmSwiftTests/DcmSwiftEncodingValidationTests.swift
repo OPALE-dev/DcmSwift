@@ -76,4 +76,39 @@ final class DcmSwiftEncodingValidationTests: XCTestCase {
         XCTAssertTrue(found.contains { $0.contains("padded with a space; UI is padded with NUL (PS3.5 6.2)") }, "\(found)")
         XCTAssertTrue(found.contains { $0.contains("padded with NUL; PN is padded with a space (PS3.5 6.2)") }, "\(found)")
     }
+
+    // MARK: Deflated data sets (PS3.5 A.5)
+
+    func testADeflatedDataSetIsNotComparedWithItsFileMetaInformation() throws {
+        // The inflated elements count their offsets from the inflated stream,
+        // not from the file: neither DcmSwift's encoding nor DCMTK's is out of order.
+        let source = DataSet()
+        source.hasPreamble = true
+        source.transferSyntax = try XCTUnwrap(TransferSyntax(TransferSyntax.deflatedExplicitVRLittleEndian))
+        XCTAssertNotNil(source.set(value: "1.2.826.0.1.3680043.10.999", forTagName: "ImplementationClassUID"))
+        XCTAssertNotNil(source.set(value: "DEFLATED", forTagName: "PatientID"))
+        XCTAssertNotNil(source.set(value: "OT", forTagName: "Modality"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("encoding-deflated-\(UUID().uuidString).dcm")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(try DicomOutputStream(url: url).write(dataset: source))
+        let written = try XCTUnwrap(try DicomInputStream(url: url).readDataset())
+        XCTAssertEqual(DicomSpec.shared.validateEncoding(of: written).map(\.message), [])
+
+        // dcmconv +td of grayscale-rescale-window.dcm (DCMTK 3.7.0).
+        let dcmtk = try XCTUnwrap(Bundle.module.url(forResource: "deflated-dcmtk", withExtension: "dcm"))
+        let read = try XCTUnwrap(try DicomInputStream(url: dcmtk).readDataset())
+        XCTAssertEqual(read.string(forTag: "PatientName"), "SYNTHETIC^GRAYSCALE")
+        XCTAssertEqual(DicomSpec.shared.validateEncoding(of: read).map(\.message), [])
+    }
+
+    func testTagsOutOfOrderInADeflatedDataSetAreStillFound() throws {
+        var writer = Writer()
+        writer.text(0x0010, 0x0020, "LO", "ID")
+        writer.text(0x0010, 0x0010, "PN", "Doe^Jane")
+        let compressed = [UInt8](try DICOMDeflate.compress(Data(writer.bytes)))
+        let found = try messages(DcmSwiftFuzzTests.part10(
+            transferSyntax: TransferSyntax.deflatedExplicitVRLittleEndian, dataSet: compressed))
+        XCTAssertTrue(found.contains { $0.contains("(0010,0010) follows (0010,0020)") }, "\(found)")
+        XCTAssertFalse(found.contains { $0.contains("(0002,") && $0.contains("ascending") }, "\(found)")
+    }
 }
