@@ -249,6 +249,7 @@ final class DcmSwiftFileSetWriterTests: XCTestCase {
         XCTAssertTrue(more.allSatisfy { $0.diagnostic.template != .verbatim })
     }
 
+    #if os(macOS) || os(Linux)
     /// DCMTK reads the File-set: `dcmdump` the DICOMDIR, `dcmftest` each file.
     func testDCMTKReadsTheFileSet() throws {
         let dcmdump = ["/opt/homebrew/bin/dcmdump", "/usr/local/bin/dcmdump", "/usr/bin/dcmdump"].first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -306,4 +307,5 @@ final class DcmSwiftFileSetWriterTests: XCTestCase {
         XCTAssertEqual(try records(result.directory.path), try records(reference.path))
         XCTAssertEqual(try records(reference.path).filter { $0.hasPrefix("DICOM\\") }.count, 2)
     }
+    #endif
 }
