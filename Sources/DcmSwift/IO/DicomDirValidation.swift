@@ -59,12 +59,18 @@ extension DicomDir {
             blocksTraversal = true
         }
 
-        func recordError(_ object:Any, _ message:String) {
-            results.append(ValidationResult(object, message: message, severity: .Error))
+        // A message with arguments: its template, to translate.
+        func error(_ object:Any, _ template:DICOMDiagnosticTemplate, _ arguments:String...) {
+            results.append(ValidationResult(object, diagnostic: DICOMDiagnostic(template, arguments.map { .text($0) }), severity: .Error))
+            blocksTraversal = true
         }
 
-        func warning(_ object:Any, _ message:String) {
-            results.append(ValidationResult(object, message: message, severity: .Warning))
+        func recordError(_ object:Any, _ template:DICOMDiagnosticTemplate, _ arguments:String...) {
+            results.append(ValidationResult(object, diagnostic: DICOMDiagnostic(template, arguments.map { .text($0) }), severity: .Error))
+        }
+
+        func warning(_ object:Any, _ template:DICOMDiagnosticTemplate, _ arguments:String...) {
+            results.append(ValidationResult(object, diagnostic: DICOMDiagnostic(template, arguments.map { .text($0) }), severity: .Warning))
         }
 
         if dataSet.string(forTag: "MediaStorageSOPClassUID") != "1.2.840.10008.1.3.10" {
@@ -112,7 +118,7 @@ extension DicomDir {
         func itemOffset(_ name:String, _ item:DataItem) -> Int? {
             guard let element = item.element(withName: name),
                   let value = element.value as? UInt32 else {
-                error(item, "Directory Record is missing required UL element \(name)")
+                error(item, .directoryRecordMissingOffset, name)
                 return nil
             }
             return Int(value)
@@ -176,11 +182,11 @@ extension DicomDir {
             var last:Int?
             while current != 0 {
                 guard let item = itemsByOffset[current] else {
-                    error(sequence, "Directory Record offset \(current) does not point to an Item")
+                    error(sequence, .directoryOffsetNotAnItem, String(current))
                     return last
                 }
                 if activePath.contains(current) || visited.contains(current) {
-                    error(item, "Directory Record graph contains a cycle or duplicate reference at offset \(current)")
+                    error(item, .directoryRecordCycle, String(current))
                     return last
                 }
                 visited.insert(current)
@@ -194,14 +200,18 @@ extension DicomDir {
                 // Retired and unknown records have no current Table F.4-1
                 // position, so only their type value is reported.
                 if DICOMDirectoryHierarchy.retired.contains(type) {
-                    warning(item, "Directory Record Type \(type) is retired")
+                    warning(item, .directoryRecordTypeRetired, type)
                 } else if !DICOMDirectoryHierarchy.allCurrent.contains(type) {
-                    recordError(item, "Unknown Directory Record Type \(type)")
+                    recordError(item, .directoryRecordTypeUnknown, type)
                 } else if let allowedTypes, !allowedTypes.contains(type) {
-                    recordError(item, "Directory Record Type \(type) is not permitted below \(parentDescription)")
+                    if depth == 0 {
+                        recordError(item, .directoryRecordTypeNotAtRoot, type)
+                    } else {
+                        recordError(item, .directoryRecordTypeMisplaced, type, parentDescription)
+                    }
                 }
                 if type == "PRIVATE", item.element(withName: "PrivateRecordUID") == nil {
-                    recordError(item, "PRIVATE Directory Record requires PrivateRecordUID")
+                    recordError(item, .directoryPrivateRecordWithoutUID)
                 }
 
                 if let lower = itemOffset("OffsetOfReferencedLowerLevelDirectoryEntity", item), lower != 0 {
@@ -229,6 +239,10 @@ extension DicomDir {
         }
         if visited.count != sequence.items.count {
             error(sequence, "Directory Record Sequence contains unreachable or orphan Items")
+            // Each one is named, the first of them: a broken chain may orphan thousands.
+            for item in sequence.items.filter({ !visited.contains($0.startOffset) }).prefix(100) {
+                recordError(item, .directoryRecordOrphan, String(item.startOffset))
+            }
         }
         return (results, blocksTraversal)
     }
@@ -248,6 +262,10 @@ extension DicomDir {
 
         func error(_ object:Any, _ message:String) {
             results.append(ValidationResult(object, message: message, severity: .Error))
+        }
+
+        func error(_ object:Any, _ template:DICOMDiagnosticTemplate, _ arguments:String...) {
+            results.append(ValidationResult(object, diagnostic: DICOMDiagnostic(template, arguments.map { .text($0) }), severity: .Error))
         }
 
         func isEmpty(_ element:DataElement) -> Bool {
@@ -312,13 +330,13 @@ extension DicomDir {
             for identity in identities {
                 guard let recordElement = item.element(withName: identity.record),
                       let recordValue = recordElement.value as? String else {
-                    error(item, "Referenced file record is missing \(identity.record)")
+                    error(item, .directoryReferenceKeyMissing, identity.record)
                     continue
                 }
                 let expected = recordValue.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
                 let actual = referencedDataSet.string(forTag: identity.file)
                 if actual != expected {
-                    error(recordElement, "\(identity.record) does not match the referenced Part 10 file")
+                    error(recordElement, .directoryReferenceMismatch, identity.record, expected, actual ?? "")
                 }
             }
 
@@ -331,7 +349,8 @@ extension DicomDir {
                     let actual = (relatedGeneral.value as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
                     if expected != actual {
-                        error(recordElement, "ReferencedRelatedGeneralSOPClassUIDInFile does not match the referenced Part 10 file")
+                        error(recordElement, .directoryReferenceMismatch, "ReferencedRelatedGeneralSOPClassUIDInFile",
+                              expected ?? "", actual ?? "")
                     }
                 } else {
                     error(item, "Referenced SOP Instance encodes RelatedGeneralSOPClassUID and requires ReferencedRelatedGeneralSOPClassUIDInFile")
@@ -346,7 +365,7 @@ extension DicomDir {
                ] {
                 for name in conditionalKeys where referencedDataSet.element(forTagName: name) != nil {
                     guard let recordElement = item.element(withName: name), !isEmpty(recordElement) else {
-                        error(item, "Referenced SOP Instance contains \(name) and requires the Directory Record Type 1C key")
+                        error(item, .directoryConditionalKeyRequired, name)
                         continue
                     }
                     if !(recordElement is DataSequence),
@@ -354,7 +373,7 @@ extension DicomDir {
                        let actual = referencedDataSet.element(forTagName: name)?.value as? String,
                        expected.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters)) !=
                         actual.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters)) {
-                        error(recordElement, "Directory Record key \(name) does not match the referenced Part 10 file")
+                        error(recordElement, .directoryKeyMismatch, name)
                     }
                 }
             }

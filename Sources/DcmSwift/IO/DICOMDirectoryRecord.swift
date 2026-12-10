@@ -413,7 +413,7 @@ extension DicomDir {
                 guard let element = record.item.element(withName: name) else {
                     results.append(ValidationResult(
                         record.item,
-                        message: "Directory Record Type \(type.rawValue) is missing Type \(requirement == .type1 ? "1" : "2") key \(name)",
+                        diagnostic: DICOMDiagnostic(.directoryKeyMissing, type.rawValue, requirement == .type1 ? "1" : "2", name),
                         severity: .Error
                     ))
                     continue
@@ -421,7 +421,7 @@ extension DicomDir {
                 if requirement == .type1 && isEmptyDirectoryValue(element) {
                     results.append(ValidationResult(
                         element,
-                        message: "Directory Record Type \(type.rawValue) has an empty Type 1 key \(name)",
+                        diagnostic: DICOMDiagnostic(.directoryKeyEmpty, type.rawValue, "1", name),
                         severity: .Error
                     ))
                 }
@@ -464,7 +464,7 @@ extension DicomDir {
                 if let element = record.item.element(withName: name), isEmptyDirectoryValue(element) {
                     results.append(ValidationResult(
                         element,
-                        message: "Directory Record Type \(type.rawValue) has an empty Type 1C key \(name)",
+                        diagnostic: DICOMDiagnostic(.directoryKeyEmpty, type.rawValue, "1C", name),
                         severity: .Error
                     ))
                 }
