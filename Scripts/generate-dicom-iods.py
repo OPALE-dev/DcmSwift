@@ -5,8 +5,10 @@
 
 The resource holds:
 - every attribute table of PS3.3 (modules and macros), keyed by table id:
-  attributes with their tag, nesting depth, Type, Enumerated Values, and the
-  condition sentence of Types 1C and 2C, and the tables they include;
+  attributes with their tag, nesting depth, Type, Enumerated Values, Defined
+  Terms, the lists of terms given for one Value or under a condition on
+  attributes, and the condition sentence of Types 1C and 2C, and the tables
+  they include;
 - every IOD module table: the modules of the IOD with their Information
   Entity (the IE column), their usage (M, C, U) and the condition of
   conditional modules, and the Functional Group Macros of enhanced
@@ -114,6 +116,36 @@ def defined_terms(cell: ET.Element) -> list[str] | None:
             terms = [text(entry.find(f"{DB}term")) for entry in variablelist.iter(f"{DB}varlistentry")]
             return [term for term in terms if term] or None
     return None
+
+
+BY_VALUE = re.compile(r"^(?:(Enumerated Values|Defined Terms) for Value (\d+)|Value (\d+) (Enumerated Values|Defined Terms)):?$")
+BY_CONDITION = re.compile(r"^(Enumerated Values|Defined Terms) (if .+?):?$")
+
+
+def value_terms(cell: ET.Element) -> list[dict[str, object]]:
+    """The lists of terms of a description that hold for one Value, as
+    "Defined Terms for Value 3:", or under a condition that tests attributes,
+    as "Enumerated Values if Segmentation Type (0062,0001) is BINARY:". Each
+    is {"enumerated" or "defined": terms} with the "index" of the Value, from
+    0, or the condition as "when". A condition in prose gives no list."""
+    result: list[dict[str, object]] = []
+    for variablelist in cell.iter(f"{DB}variablelist"):
+        title = flatten(variablelist.find(f"{DB}title"))
+        terms = [text(entry.find(f"{DB}term")) for entry in variablelist.iter(f"{DB}varlistentry")]
+        terms = [term for term in terms if term]
+        if not terms:
+            continue
+        by_value, by_condition = BY_VALUE.match(title), BY_CONDITION.match(title)
+        if by_value:
+            kind = by_value.group(1) or by_value.group(4)
+            index = int(by_value.group(2) or by_value.group(3)) - 1
+            result.append({"enumerated" if kind.startswith("Enumerated") else "defined": terms, "index": index})
+        elif by_condition:
+            parsed = parse_condition(by_condition.group(2))
+            if parsed:
+                kind = by_condition.group(1)
+                result.append({"enumerated" if kind.startswith("Enumerated") else "defined": terms, "when": parsed})
+    return result
 
 
 def context_group_strength(cells: list[ET.Element]) -> str | None:
@@ -527,6 +559,9 @@ def attribute_tables(root: ET.Element, titles: dict[str, str]) -> dict[str, dict
                 terms = defined_terms(cells[description])
                 if terms:
                     attribute["defined"] = terms
+                listed = value_terms(cells[description])
+                if listed:
+                    attribute["valueTerms"] = listed
                 if str(attribute["type"]).endswith("C"):
                     sentence = condition(flatten(cells[description]))
                     if sentence:

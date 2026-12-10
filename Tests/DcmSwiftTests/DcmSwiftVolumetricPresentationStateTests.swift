@@ -53,7 +53,11 @@ final class DcmSwiftVolumetricPresentationStateTests: XCTestCase {
 
     private func roundTrip(_ state: VPS, file: String) throws -> VPS {
         let dataSet = try state.dataSet(context: context(), seriesNumber: 900)
+        // RGBA Transfer Function Description (0070,1A09) is written with every classification; PS3.3
+        // lists it in the Render Display Module only, not in Table C.11.27-1 of the MPR states:
+        // information since the Items of Sequences are looked into, not an error.
         let findings = DICOMIODValidator().validate(dataSet).findings
+            .filter { !($0.severity == .information && $0.path == ["00701801", "00701A09"]) }
         XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(file)-\(UUID().uuidString).dcm")
         defer { try? FileManager.default.removeItem(at: url) }

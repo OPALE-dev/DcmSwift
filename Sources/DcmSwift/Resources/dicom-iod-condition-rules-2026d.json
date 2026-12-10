@@ -29,6 +29,108 @@
       "tags": ["00181065"],
       "condition": "Required if Frame Increment Pointer (0028,0009) points to Frame Time Vector (0018,1065).",
       "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00181065"]}]}
+    },
+    {
+      "table": "C.36.2.2.10-1",
+      "tags": ["300A00D0"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.12-1",
+      "tags": ["300A00E0", "300A0666", "300A0663", "300A0668"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.13-1",
+      "tags": ["300A00FA", "300A066C", "300A0440"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.14-1",
+      "tags": ["300A0670"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.15-1",
+      "tags": ["300A0672"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.16-1",
+      "tags": ["300A0674"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.7-1",
+      "tags": ["300A0685", "300A067E"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.36.2.2.8-1",
+      "tags": ["300A0641"],
+      "condition": "Required if RT Radiation Physical and Geometric Content Detail Flag (300A,0638) equals FULL.",
+      "when": {"all": [{"tag": "300A0638", "test": "equals", "values": ["FULL"]}]}
+    },
+    {
+      "table": "C.8-7",
+      "tags": ["00540030", "00540031"],
+      "condition": "Required if the Value of Frame Increment Pointer (0028,0009) includes the Tag for Phase Vector (0054,0030).",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00540030"]}]}
+    },
+    {
+      "table": "C.8-7",
+      "tags": ["00540060", "00540061"],
+      "condition": "Required if the Value of Frame Increment Pointer (0028,0009) includes the Tag for R-R Interval Vector (0054,0060).",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00540060"]}]}
+    },
+    {
+      "table": "C.8-7",
+      "tags": ["00540070", "00540071"],
+      "condition": "Required if the Value of Frame Increment Pointer (0028,0009) includes the Tag for Time Slot Vector (0054,0070).",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00540070"]}]}
+    },
+    {
+      "table": "C.8-7",
+      "tags": ["00540080", "00540081"],
+      "condition": "Required if the Value of Frame Increment Pointer (0028,0009) includes the Tag for Slice Vector (0054,0080).",
+      "when": {"all": [{"tag": "00280009", "test": "includes", "values": ["00540080"]}]}
+    },
+    {
+      "table": "C.8-9",
+      "tags": ["00181300", "00181302"],
+      "condition": "Required if Image Type (0008,0008) Value 3 contains the Value WHOLE BODY.",
+      "when": {"all": [{"tag": "00080008", "test": "equals", "values": ["WHOLE BODY"], "index": 2}]}
+    },
+    {
+      "table": "C.8.26.4-1",
+      "tags": ["00240107", "00240108"],
+      "condition": "Required if the value for Blind Spot Localized (0024,0106) is YES.",
+      "when": {"all": [{"tag": "00240106", "test": "equals", "values": ["YES"]}]}
+    },
+    {
+      "table": "C.8-49",
+      "tags": ["300C0120"],
+      "condition": "Required if Dose Calibration Conditions Verified Flag (300C,0123) is present and equals YES and Radiation Device Configuration and Commissioning Key Sequence (300A,065A) is absent.",
+      "when": {"all": [{"tag": "300C0123", "test": "equals", "values": ["YES"]}, {"tag": "300A065A", "test": "absent"}]}
+    },
+    {
+      "table": "C.8-57",
+      "tags": ["300C0120"],
+      "condition": "Required if Dose Calibration Conditions Verified Flag (300C,0123) is present and equals YES and Radiation Device Configuration and Commissioning Key Sequence (300A,065A) is absent.",
+      "when": {"all": [{"tag": "300C0123", "test": "equals", "values": ["YES"]}, {"tag": "300A065A", "test": "absent"}]}
+    },
+    {
+      "table": "C.8.17.5-1",
+      "tags": ["00221624", "00221626"],
+      "condition": "Required if Ophthalmic Anatomic Reference Point Sequence (0022,1632) is not present and Ophthalmic Volumetric Properties Flag (0022,1622) is set to YES.",
+      "when": {"all": [{"tag": "00221632", "test": "absent"}, {"tag": "00221622", "test": "equals", "values": ["YES"]}]}
     }
   ],
   "modules": [

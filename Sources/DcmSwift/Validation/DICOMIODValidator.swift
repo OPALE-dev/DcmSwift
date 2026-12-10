@@ -92,6 +92,39 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         /// The condition of the Type or of the inclusion, when it tests
         /// attributes.
         public let when: DICOMIODCondition?
+        /// The lists of terms PS3.3 gives for one Value, as "Defined Terms
+        /// for Value 3", or under a condition on attributes, as "Enumerated
+        /// Values if Segmentation Type (0062,0001) is BINARY".
+        public let valueTerms: [ValueTerms]
+    }
+
+    /// Enumerated Values or Defined Terms that hold for one Value of an
+    /// attribute, or while a condition holds.
+    public struct ValueTerms: Sendable {
+        public let terms: [String]
+        /// Enumerated Values when true, Defined Terms otherwise.
+        public let isEnumerated: Bool
+        /// The index of the Value the terms are for, from 0; nil for every Value.
+        public let index: Int?
+        /// The condition under which the terms hold; nil when they always do.
+        public let when: DICOMIODCondition?
+
+        init?(json: [String: Any]) {
+            if let terms = json["enumerated"] as? [String] {
+                self.terms = terms
+                isEnumerated = true
+            } else if let terms = json["defined"] as? [String] {
+                self.terms = terms
+                isEnumerated = false
+            } else {
+                return nil
+            }
+            index = json["index"] as? Int
+            when = DICOMIODCondition(json: json["when"])
+            // A condition that cannot be read must not make the list unconditional.
+            if json["when"] != nil, when == nil { return nil }
+            if index == nil, when == nil { return nil }
+        }
     }
 
     public struct Table: Sendable {
@@ -214,7 +247,8 @@ public final class DICOMIODSpecification: @unchecked Sendable {
                              include: entry["include"] as? String, contextGroup: entry["cid"] as? Int,
                              contextGroupStrength: (entry["cidType"] as? String).flatMap(ContextGroupStrength.init),
                              includeCondition: entry["include"] != nil ? entry["condition"] as? String : nil,
-                             when: when)
+                             when: when,
+                             valueTerms: (entry["valueTerms"] as? [[String: Any]] ?? []).compactMap(ValueTerms.init(json:)))
             }
             tables[id] = Table(id: id, name: value["name"] as? String ?? "", entries: entries)
         }
@@ -282,6 +316,13 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         /// inclusion is unconditional, and unknown when it does not test
         /// attributes.
         var inclusion: Inclusion = .unconditional
+        /// The lists of terms for one Value, or under a condition.
+        var valueTerms: [ValueTerms] = []
+        /// The tables the Items of this Sequence include that already
+        /// enclose it, as the Document Content Macro within its own Content
+        /// Sequence: their attributes are not among `children`, and are
+        /// read from the table when needed.
+        var recursiveIncludes: [String] = []
 
         enum Inclusion {
             case unconditional
@@ -334,6 +375,9 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         for entry in table.entries {
             stack = Array(stack.prefix(entry.depth))
             if let include = entry.include {
+                if visiting.contains(include), entry.depth > 0, entry.depth - 1 < stack.count {
+                    stack[entry.depth - 1].recursiveIncludes.append(include)
+                }
                 let included = build(include, visiting: &visiting)
                 // A code macro included with its Context Group: the codes
                 // of the enclosing Code Sequence come from that group.
@@ -346,12 +390,17 @@ public final class DICOMIODSpecification: @unchecked Sendable {
                     for node in included { node.inclusion = inclusion }
                 }
                 attach(included, depth: entry.depth)
+                // Rows nested under an inclusion extend the last attribute it
+                // brought: Referenced Frame Number under the Referenced SOP
+                // Sequence of the included SOP Instance Reference Macro.
+                if let last = included.last { stack.append(last) }
                 continue
             }
             guard let tag = entry.tag, let type = entry.type else { continue }
             let node = Node(tag: tag, type: type, enumeratedValues: entry.enumeratedValues,
                             definedTerms: entry.definedTerms, when: entry.when, hasCondition: entry.condition != nil,
                             table: id)
+            node.valueTerms = entry.valueTerms
             attach([node], depth: entry.depth)
             stack.append(node)
         }
@@ -437,7 +486,9 @@ public struct DICOMIODFinding: Equatable, Sendable, CustomStringConvertible {
     /// The part of the Standard that states the rule, such as "PS3.3 Table
     /// C.7-1" or "PS3.3 Table C.7-3, PS3.16 CID 4".
     public var reference: String {
-        let base = kind == .notInIOD ? "PS3.3 Section \(table)" : "PS3.3 Table \(table)"
+        // An attribute outside the IOD names the section of the IOD; within
+        // the Items of a Sequence, the table that defines the Sequence.
+        let base = kind == .notInIOD && path.count < 2 ? "PS3.3 Section \(table)" : "PS3.3 Table \(table)"
         return base + (contextGroup.map { ", PS3.16 CID \($0)" } ?? "")
     }
 
@@ -554,9 +605,14 @@ public struct DICOMIODValidator: Sendable {
             checkFunctionalGroups(iod.functionalGroups, state: &state, checked: &checked)
         }
         checkAllowed(iod, state: &state)
+        checkItems(iod, state: &state)
         // One attribute may be required by several modules: report it once.
         var seen = Set<String>()
-        let findings = state.findings.filter { seen.insert("\($0.kind)|\($0.path)").inserted }
+        // The findings on the Values of one attribute are one for each Value.
+        let byValue: Set<DICOMDiagnosticTemplate> = [.notEnumeratedForValue, .notDefinedTermForValue]
+        let findings = state.findings.filter {
+            seen.insert("\($0.kind)|\($0.path)" + (byValue.contains($0.diagnostic.template) ? "|\($0.message)" : "")).inserted
+        }
         return DICOMIODValidationReport(sopClassUID: sopClass, iod: iod.name, checkedModules: checked,
                                         findings: findings, unevaluatedConditions: state.unevaluated)
     }
@@ -605,18 +661,36 @@ public struct DICOMIODValidator: Sendable {
                                                       diagnostic: DICOMDiagnostic(.empty, node.type)))
                 continue
             }
-            if let enumerated = node.enumeratedValues, !Container.isEmpty(element),
+            // The lists PS3.3 gives under a condition that holds here replace
+            // the list of every case; those for one Value add to it.
+            let listed = node.valueTerms.filter { $0.when.map { holds($0, in: container, root: root) } ?? true }
+            let conditional = listed.first { $0.index == nil }
+            let enumeratedValues = conditional.map { $0.isEnumerated ? $0.terms : nil } ?? node.enumeratedValues
+            let definedTerms = conditional.map { $0.isEnumerated ? nil : $0.terms } ?? node.definedTerms
+            if let enumerated = enumeratedValues, !Container.isEmpty(element),
                DicomSpec.shared.vmForTag(withCode: node.tag.lowercased()) == "1",
                let value = Container.strings(element).first, !Container.matches(value, enumerated) {
                 state.findings.append(DICOMIODFinding(
                     kind: .unexpectedValue, path: location, module: module, table: node.table,
                     diagnostic: DICOMDiagnostic(.notEnumerated, value, enumerated.joined(separator: ", "))))
-            } else if let defined = node.definedTerms, node.enumeratedValues == nil, !Container.isEmpty(element),
+            } else if let defined = definedTerms, enumeratedValues == nil, !Container.isEmpty(element),
                       let value = Container.strings(element).first(where: { !$0.isEmpty && !Container.matches($0, defined) }) {
                 // Defined Terms may be extended: a warning (PS3.3 5.4).
                 state.findings.append(DICOMIODFinding(
                     kind: .undefinedTerm, path: location, module: module, table: node.table,
                     diagnostic: DICOMDiagnostic(.notDefinedTerm, value, defined.joined(separator: ", "))))
+            }
+            if !Container.isEmpty(element) {
+                let values = Container.strings(element)
+                for terms in listed {
+                    guard let index = terms.index, index < values.count, !values[index].isEmpty,
+                          !Container.matches(values[index], terms.terms) else { continue }
+                    state.findings.append(DICOMIODFinding(
+                        kind: terms.isEnumerated ? .unexpectedValue : .undefinedTerm, path: location, module: module,
+                        table: node.table,
+                        diagnostic: DICOMDiagnostic(terms.isEnumerated ? .notEnumeratedForValue : .notDefinedTermForValue,
+                                                    String(index + 1), values[index], terms.terms.joined(separator: ", "))))
+                }
             }
             if let sequence = element as? DataSequence {
                 if let group = node.contextGroup {
@@ -691,6 +765,62 @@ public struct DICOMIODValidator: Sendable {
             state.findings.append(DICOMIODFinding(
                 kind: .notInIOD, path: [tag], module: iod.name, table: iod.id,
                 diagnostic: DICOMDiagnostic(.notInIOD)))
+        }
+    }
+
+    /// The standard attributes in the Items of a Sequence that are not
+    /// attributes of those Items in any module of the IOD that holds the
+    /// Sequence: the attributes of the macros its Items include, those of
+    /// the Functional Group Macros of the IOD in the Functional Groups
+    /// Sequences. Information, as at the top level. A Sequence whose Items
+    /// PS3.3 does not describe in the IOD is not looked into, and private
+    /// attributes, Group Lengths and Digital Signatures are left out.
+    private func checkItems(_ iod: DICOMIODSpecification.IOD, state: inout State) {
+        var modules: [(name: String, nodes: [DICOMIODSpecification.Node])] = []
+        for module in iod.modules {
+            guard let table = module.table else { continue }
+            modules.append((module.name, specification.tree(table)))
+        }
+        let macros = iod.functionalGroups.compactMap { $0.table }.flatMap { specification.tree($0) }
+        for element in state.root.byTag.values.sorted(by: { $0.tagCode() < $1.tagCode() }) {
+            guard let sequence = element as? DataSequence, !(element is PixelSequence) else { continue }
+            let tag = element.tag.code.uppercased()
+            var nodes: [DICOMIODSpecification.Node] = []
+            var name = iod.name
+            for module in modules {
+                let found = module.nodes.filter { Self.matches(tag, pattern: $0.tag) }
+                if !found.isEmpty, nodes.isEmpty { name = module.name }
+                nodes += found
+            }
+            guard !nodes.isEmpty else { continue }
+            let extra = tag == "52009229" || tag == "52009230" ? macros : []
+            checkItems(of: sequence, nodes: nodes, extra: extra, path: [tag], module: name, depth: 0, state: &state)
+        }
+    }
+
+    private func checkItems(of sequence: DataSequence, nodes: [DICOMIODSpecification.Node],
+                            extra: [DICOMIODSpecification.Node], path: [String], module: String, depth: Int,
+                            state: inout State) {
+        // The attributes of the Items, whichever module defines the Sequence.
+        var children = nodes.flatMap { $0.children } + extra
+        for table in Set(nodes.flatMap { $0.recursiveIncludes }) { children += specification.tree(table) }
+        guard !children.isEmpty, depth < 32 else { return }
+        let table = nodes.first { !$0.children.isEmpty }?.table ?? nodes[0].table
+        for item in sequence.items {
+            for element in item.elements {
+                let tag = element.tag.code.uppercased()
+                guard tag.count == 8, let group = UInt16(tag.prefix(4), radix: 16), group.isMultiple(of: 2),
+                      !tag.hasSuffix("0000"), tag != "FFFAFFFA", group != 0xFFFE else { continue }
+                let found = children.filter { Self.matches(tag, pattern: $0.tag) }
+                if found.isEmpty {
+                    state.findings.append(DICOMIODFinding(
+                        kind: .notInIOD, path: path + [tag], module: module, table: table,
+                        diagnostic: DICOMDiagnostic(.notInSequenceItem)))
+                } else if let nested = element as? DataSequence, !(element is PixelSequence) {
+                    checkItems(of: nested, nodes: found, extra: [], path: path + [tag], module: module, depth: depth + 1,
+                               state: &state)
+                }
+            }
         }
     }
 

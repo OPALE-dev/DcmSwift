@@ -387,11 +387,14 @@ conformance without that evidence.
   different entities has both. Composite IODs only: the normalized IODs and
   the attributes a Standard Extended SOP Class adds have no entity.
 - IOD validation (PS3.3) evaluates the conditions that test attributes or
-  modules, and those of the supplementary rules: 1,430 of 2,406 (59%). The
-  976 others, in prose, are not evaluated, never guessed. Enumerated Values
-  and Defined Terms given for one Value or under a condition are not applied;
-  Context Groups only when PS3.3 states Baseline or Defined beside the code
-  macro; attributes outside the IOD are reported at the top level only. No
+  modules, and those of the supplementary rules: 1,460 of 2,406 (61%). The
+  946 others, in prose, are not evaluated, never guessed. Enumerated Values
+  and Defined Terms given for one Value or under a condition are applied when
+  the attribute table lists them (11 attributes); those written in another
+  section, as most Values of Image Type, are not. Context Groups only when
+  PS3.3 states Baseline or Defined beside the code macro. Attributes outside
+  the IOD are reported in the Items of the Sequences whose Items PS3.3
+  describes, whatever the conditions of the macros they include. No
   comparison with dciodvfy (dicom3tools) yet.
 - PS3.16: TID 1500/1501, 2000/2002, 2010 and the CT dose report (10011) have
   builders; the projection X-ray, radiopharmaceutical and patient dose reports,

@@ -212,6 +212,9 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     case codeNotInDefinedGroup = "has the code %1$@, not in the Defined Context Group CID %2$@ \"%3$@\""
     case codeNotListedInDefinedGroup = "has the code %1$@, not listed in the extensible Defined Context Group CID %2$@ \"%3$@\""
     case notInIOD = "is in no module of the IOD; a Standard Extended SOP Class may add it"
+    case notInSequenceItem = "is not an attribute of the Items of this Sequence in the IOD; a Standard Extended SOP Class may add it"
+    case notEnumeratedForValue = "has the Value %1$@ \"%2$@\", not one of the Enumerated Values for that Value: %3$@"
+    case notDefinedTermForValue = "has the Value %1$@ \"%2$@\", not one of the Defined Terms for that Value: %3$@"
 
     // MARK: Encapsulated documents (DICOMEncapsulatedDocumentCheck)
 
