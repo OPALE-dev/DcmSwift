@@ -662,11 +662,20 @@ public struct DICOMIODValidator: Sendable {
                 continue
             }
             // The lists PS3.3 gives under a condition that holds here replace
-            // the list of every case; those for one Value add to it.
+            // the list of every case; those for one Value add to it. When the
+            // lists are given under conditions on attributes that are present
+            // and none holds, PS3.3 gives none for this case, as for a whole
+            // slide image that is neither a thumbnail, a label nor an overview
+            // (PS3.3 C.8.12.4); without those attributes, the Values of every
+            // case are accepted.
             let listed = node.valueTerms.filter { $0.when.map { holds($0, in: container, root: root) } ?? true }
             let conditional = listed.first { $0.index == nil }
-            let enumeratedValues = conditional.map { $0.isEnumerated ? $0.terms : nil } ?? node.enumeratedValues
-            let definedTerms = conditional.map { $0.isEnumerated ? nil : $0.terms } ?? node.definedTerms
+            let conditions = node.valueTerms.filter { $0.index == nil }.compactMap(\.when)
+            let decided = !conditions.isEmpty && conditions.allSatisfy { condition in
+                condition.terms.allSatisfy { $0.module != nil || container.element($0.tag) != nil || root.element($0.tag) != nil }
+            }
+            let enumeratedValues = conditional.map { $0.isEnumerated ? $0.terms : nil } ?? (decided ? nil : node.enumeratedValues)
+            let definedTerms = conditional.map { $0.isEnumerated ? nil : $0.terms } ?? (decided ? nil : node.definedTerms)
             if let enumerated = enumeratedValues, !Container.isEmpty(element),
                DicomSpec.shared.vmForTag(withCode: node.tag.lowercased()) == "1",
                let value = Container.strings(element).first, !Container.matches(value, enumerated) {
