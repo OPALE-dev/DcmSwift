@@ -392,7 +392,11 @@ final class DcmSwiftSegmentationTests: XCTestCase {
 
     func testParametricMapFloatRoundTrip() throws {
         let images = petSources(3)
-        let values: [[Double]] = (0..<3).map { slice in (0..<9).map { Double(slice) * 10 + Double($0) * 0.25 - 1 } }
+        // Typed step by step: the one-line expression exceeds the type checker's time on CI runners.
+        let values: [[Double]] = (0..<3).map { (slice: Int) -> [Double] in
+            let base = Double(slice) * 10 - 1
+            return (0..<9).map { (index: Int) -> Double in base + Double(index) * 0.25 }
+        }
         for (encoding, name) in [(DICOMParametricMap.Encoding.float, "map-float"), (.double, "map-double")] {
             let made = try DICOMParametricMap.make(sources: images, values: values, quantity: .suvBodyWeight,
                                                    derivation: DICOMCode("113053", scheme: "DCM", meaning: "Pixel by pixel multiplication"),

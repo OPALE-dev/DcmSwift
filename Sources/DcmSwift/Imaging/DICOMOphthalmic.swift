@@ -17,7 +17,6 @@
 //
 
 import Foundation
-import simd
 
 // MARK: - Ophthalmic Frame Location (PS3.3 C.8.17.10.1)
 
@@ -448,7 +447,7 @@ public struct DICOMWideFieldProjection: Sendable, Equatable {
             return radius * Self.angle(p, q)
         case .map(_, let spherical):
             if spherical, let radius, let p = position(column: a.column, row: a.row), let q = position(column: b.column, row: b.row) {
-                let chord = simd_length(p - q)
+                let chord = Self.length(p - q)
                 return 2 * radius * asin(min(chord / (2 * radius), 1))
             }
             // Along the line drawn, in short steps.
@@ -459,7 +458,7 @@ public struct DICOMWideFieldProjection: Sendable, Equatable {
                 let t = Double(step) / Double(steps)
                 let next = position(column: a.column + t * (b.column - a.column), row: a.row + t * (b.row - a.row))
                 guard let from = last, let to = next else { return nil }
-                total += simd_length(to - from)
+                total += Self.length(to - from)
                 last = next
             }
             return total
@@ -485,8 +484,8 @@ public struct DICOMWideFieldProjection: Sendable, Equatable {
         var solid = 0.0
         for index in 1..<(points.count - 1) {
             let (p, q, r) = (points[0], points[index], points[index + 1])
-            let numerator = simd_dot(p, simd_cross(q, r))
-            let denominator = 1 + simd_dot(p, q) + simd_dot(q, r) + simd_dot(r, p)
+            let numerator = Self.dot(p, Self.cross(q, r))
+            let denominator = 1 + Self.dot(p, q) + Self.dot(q, r) + Self.dot(r, p)
             solid += 2 * atan2(numerator, denominator)
         }
         return abs(solid) * radius * radius
@@ -494,6 +493,15 @@ public struct DICOMWideFieldProjection: Sendable, Equatable {
 
     /// The angle between two unit vectors, in radians.
     static func angle(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> Double {
-        atan2(simd_length(simd_cross(p, q)), simd_dot(p, q))
+        atan2(Self.length(Self.cross(p, q)), Self.dot(p, q))
     }
+
+    // The vector arithmetic of the standard library: the simd module exists only on Apple platforms.
+    static func dot(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> Double { (p * q).sum() }
+
+    static func cross(_ p: SIMD3<Double>, _ q: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(p.y * q.z - p.z * q.y, p.z * q.x - p.x * q.z, p.x * q.y - p.y * q.x)
+    }
+
+    static func length(_ p: SIMD3<Double>) -> Double { dot(p, p).squareRoot() }
 }
