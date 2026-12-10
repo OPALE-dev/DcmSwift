@@ -81,6 +81,37 @@ final class DcmSwiftInformationEntityTests: XCTestCase {
         XCTAssertNil(try entities("FrameOfReferenceUID", Self.comprehensiveSR))
     }
 
+    func testTheLevelAtWhichInstancesShareAnEntity() throws {
+        XCTAssertEqual(DICOMInformationEntity.patient.level, .patient)
+        XCTAssertEqual(DICOMInformationEntity.study.level, .study)
+        XCTAssertEqual(DICOMInformationEntity.series.level, .series)
+        XCTAssertEqual(DICOMInformationEntity.equipment.level, .series)
+        XCTAssertEqual(DICOMInformationEntity.frameOfReference.level, .series)
+        XCTAssertEqual(DICOMInformationEntity.image.level, .instance)
+        XCTAssertEqual(DICOMInformationEntity(rawValue: "SR Document").level, .instance)
+        XCTAssertEqual(DICOMInformationEntity(rawValue: "Acquisition").level, .instance)
+        XCTAssertEqual(DICOMInformationEntityLevel.allCases.sorted(), [.instance, .series, .study, .patient])
+
+        func level(_ keyword: String, _ uid: String) throws -> DICOMInformationEntityLevel? {
+            specification.level(ofAttributeAt: [try XCTUnwrap(DicomSpec.shared.dataTag(forName: keyword)).code], sopClassUID: uid)
+        }
+        for uid in [Self.ct, Self.comprehensiveSR, Self.rtStructureSet, Self.enhancedCT] {
+            XCTAssertEqual(try level("PatientName", uid), .patient, uid)
+            XCTAssertEqual(try level("PatientID", uid), .patient, uid)
+            XCTAssertEqual(try level("StudyDescription", uid), .study, uid)
+            XCTAssertEqual(try level("StudyInstanceUID", uid), .study, uid)
+            XCTAssertEqual(try level("SeriesDescription", uid), .series, uid)
+            XCTAssertEqual(try level("Manufacturer", uid), .series, uid)
+            XCTAssertEqual(try level("InstanceNumber", uid), .instance, uid)
+        }
+        XCTAssertEqual(try level("FrameOfReferenceUID", Self.ct), .series)
+        // Of two entities, Acquisition and Image: the narrowest level.
+        XCTAssertEqual(try level("AcquisitionNumber", Self.ct), .instance)
+        // In no module of the IOD, or an unknown SOP Class: no level.
+        XCTAssertNil(try level("FrameOfReferenceUID", Self.comprehensiveSR))
+        XCTAssertNil(try level("PatientName", "1.2.3.4"))
+    }
+
     func testAnAttributeOfSeveralEntitiesHasAllOfThem() throws {
         // Acquisition Number: General Acquisition (Acquisition) and General Image (Image).
         XCTAssertEqual(try entities("AcquisitionNumber", Self.ct), [DICOMInformationEntity(rawValue: "Acquisition"), .image])

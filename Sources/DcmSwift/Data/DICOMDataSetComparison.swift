@@ -89,11 +89,20 @@ public enum DICOMDataSetComparison {
     ///   - left: The first Data Set.
     ///   - right: The second Data Set.
     ///   - includesMetaInformation: Whether group 0002 is compared.
+    ///   - excludedTags: Top-level attributes left out of the comparison,
+    ///     each as 8 hexadecimal digits, such as "7FE00010": their Values
+    ///     are not read, so a large Value left in its file stays there.
     public static func differences(from left: DataSet, to right: DataSet,
-                                   includesMetaInformation: Bool = true) -> [DICOMDataSetDifference] {
+                                   includesMetaInformation: Bool = true,
+                                   excludedTags: Set<String> = []) -> [DICOMDataSetDifference] {
         let meta = includesMetaInformation
             ? compare(left.metaInformationHeaderElements, right.metaInformationHeaderElements, path: []) : []
-        return meta + compare(left.datasetElements, right.datasetElements, path: [])
+        guard !excludedTags.isEmpty else { return meta + compare(left.datasetElements, right.datasetElements, path: []) }
+        let excluded = Set(excludedTags.map { $0.uppercased() })
+        func kept(_ elements: [DataElement]) -> [DataElement] {
+            elements.filter { !excluded.contains($0.tagCode().uppercased()) }
+        }
+        return meta + compare(kept(left.datasetElements), kept(right.datasetElements), path: [])
     }
 
     private static func compare(_ left: [DataElement], _ right: [DataElement],

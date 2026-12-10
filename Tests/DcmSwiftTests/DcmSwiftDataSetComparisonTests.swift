@@ -28,6 +28,21 @@ final class DcmSwiftDataSetComparisonTests: XCTestCase {
         try DICOMDataSetCoding.decode(DICOMDataSetCoding.encode(dataSet, transferSyntax: syntax), transferSyntax: syntax)
     }
 
+    func testExcludedTopLevelAttributesAreNotCompared() throws {
+        let left = try image(), right = try image()
+        _ = right.set(value: "DOE^JOHN", forTagName: "PatientName")
+        _ = right.set(value: "CT02", forTagName: "StationName")
+        let name = try XCTUnwrap(DicomSpec.shared.dataTag(forName: "PatientName")).code
+        let station = try XCTUnwrap(DicomSpec.shared.dataTag(forName: "StationName")).code.uppercased()
+        XCTAssertEqual(DICOMDataSetComparison.differences(from: left, to: right).map { $0.path.map(\.tag) }, [[station], [name.uppercased()]])
+        // In either case of its digits; an attribute of one side only is left out as well.
+        let excluded = DICOMDataSetComparison.differences(from: left, to: right, excludedTags: [name.lowercased()])
+        XCTAssertEqual(excluded.map { $0.path.map(\.tag) }, [[station]])
+        _ = right.remove(elementForTagName: "StationName")
+        XCTAssertEqual(DICOMDataSetComparison.differences(from: left, to: right, excludedTags: [name, station]), [])
+        XCTAssertEqual(DICOMDataSetComparison.differences(from: left, to: right, excludedTags: [name]).map(\.kind), [.removed])
+    }
+
     func testADataSetEqualsItselfInEveryUncompressedSyntax() throws {
         let dataSet = try image()
         XCTAssertEqual(DICOMDataSetComparison.differences(from: dataSet, to: dataSet), [])

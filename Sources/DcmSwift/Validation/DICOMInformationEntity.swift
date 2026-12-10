@@ -23,7 +23,64 @@ public struct DICOMInformationEntity: RawRepresentable, Hashable, Sendable, Cust
     public static let image = DICOMInformationEntity(rawValue: "Image")
 }
 
+/// How widely the instances of a patient share an Information Entity (PS3.3
+/// A.1.2): the narrowest group of instances in which an attribute of the
+/// entity has one value.
+///
+/// The levels are ordered from the narrowest, the instance, to the widest,
+/// the patient.
+public enum DICOMInformationEntityLevel: Int, Sendable, Comparable, CaseIterable {
+    /// The entity of the instance itself: Image, SR Document, Waveform,
+    /// Acquisition…
+    case instance
+    /// Shared by the instances of a series: Series, Equipment and Frame of
+    /// Reference.
+    case series
+    /// Shared by the instances of a study.
+    case study
+    /// Shared by the instances of a patient.
+    case patient
+
+    public static func < (left: DICOMInformationEntityLevel, right: DICOMInformationEntityLevel) -> Bool {
+        left.rawValue < right.rawValue
+    }
+}
+
+extension DICOMInformationEntity {
+    /// The level at which the instances share this entity (PS3.3 A.1.2).
+    ///
+    /// The Equipment that made a series and the Frame of Reference of its
+    /// instances are those of every instance of the series (PS3.3
+    /// A.1.2.3): both have the level of the series. Any entity other than
+    /// Patient, Study, Series, Equipment and Frame of Reference is the
+    /// instance itself, or a part of the series such as the Acquisition,
+    /// and has the level of the instance.
+    public var level: DICOMInformationEntityLevel {
+        switch self {
+        case .patient: .patient
+        case .study: .study
+        case .series, .equipment, .frameOfReference: .series
+        default: .instance
+        }
+    }
+}
+
 extension DICOMIODSpecification {
+    /// The level at which the instances share an attribute in the IOD of a
+    /// SOP Class: the narrowest level of its Information Entities, so that
+    /// an attribute of several entities is never taken for more widely
+    /// shared than one of its modules says.
+    ///
+    /// - Parameters:
+    ///   - path: the tags from the top-level attribute to the attribute,
+    ///     each as 8 hexadecimal digits.
+    ///   - sopClassUID: the SOP Class of the instance.
+    /// - Returns: the level; nil when the SOP Class has no IOD here, or
+    ///   when no module of the IOD holds the attribute there.
+    public func level(ofAttributeAt path: [String], sopClassUID: String) -> DICOMInformationEntityLevel? {
+        informationEntities(ofAttributeAt: path, sopClassUID: sopClassUID)?.map(\.level).min()
+    }
+
     /// The Information Entities of an attribute in the IOD of a SOP Class:
     /// those of the modules of the IOD that hold it, through the macros
     /// they include and the Sequences that nest it.
