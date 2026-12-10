@@ -63,6 +63,19 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let anchorUnits: Units
         public let anchor: Point?
         public let anchorIsVisible: Bool
+
+        /// A text in a box, about a point, or both; one with neither has no place and is not written.
+        public init(text: String, boxUnits: Units = .pixel, topLeft: Point? = nil, bottomRight: Point? = nil,
+                    justification: String = "LEFT", anchorUnits: Units = .pixel, anchor: Point? = nil, anchorIsVisible: Bool = false) {
+            self.text = text
+            self.boxUnits = boxUnits
+            self.topLeft = topLeft
+            self.bottomRight = bottomRight
+            self.justification = justification
+            self.anchorUnits = anchorUnits
+            self.anchor = anchor
+            self.anchorIsVisible = anchorIsVisible
+        }
     }
 
     /// An item of Graphic Object Sequence.
@@ -80,6 +93,15 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let units: Units
         public let points: [Point]
         public let isFilled: Bool
+
+        /// A graphic by its points: one for a point, the vertices of a polyline, the center of a circle then a point
+        /// of its perimeter, the ends of the major axis of an ellipse then those of its minor axis.
+        public init(kind: Kind, units: Units = .pixel, points: [Point], isFilled: Bool = false) {
+            self.kind = kind
+            self.units = units
+            self.points = points
+            self.isFilled = isFilled
+        }
     }
 
     /// An item of Graphic Annotation Sequence: what is drawn in a layer, over some images.
@@ -89,6 +111,14 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let references: [ImageReference]
         public let texts: [Text]
         public let graphics: [Graphic]
+
+        /// What is drawn in a layer, by its name, over the images given; over every image of the state without any.
+        public init(layer: String, references: [ImageReference] = [], texts: [Text] = [], graphics: [Graphic] = []) {
+            self.layer = layer
+            self.references = references
+            self.texts = texts
+            self.graphics = graphics
+        }
     }
 
     /// An item of Graphic Layer Sequence.
@@ -100,6 +130,15 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let grayscale: Int?
         /// Recommended Display CIELab Value, as written: L, a, b on 16 bits.
         public let cielab: [Int]?
+
+        /// A layer by its name, a Code String, and its order: the lowest is drawn first.
+        public init(name: String, order: Int, layerDescription: String? = nil, grayscale: Int? = nil, cielab: [Int]? = nil) {
+            self.name = name
+            self.order = order
+            self.layerDescription = layerDescription
+            self.grayscale = grayscale
+            self.cielab = cielab
+        }
     }
 
     /// Display Shutter: what lies outside every shape given is masked.
@@ -107,9 +146,22 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public struct Rectangle: Sendable, Equatable {
             /// Columns and rows of the image, from 1; the edges themselves are shown.
             public let left: Int, right: Int, upper: Int, lower: Int
+
+            public init(left: Int, right: Int, upper: Int, lower: Int) {
+                self.left = left
+                self.right = right
+                self.upper = upper
+                self.lower = lower
+            }
         }
         public struct Circle: Sendable, Equatable {
             public let centerRow: Int, centerColumn: Int, radius: Int
+
+            public init(centerRow: Int, centerColumn: Int, radius: Int) {
+                self.centerRow = centerRow
+                self.centerColumn = centerColumn
+                self.radius = radius
+            }
         }
         public let rectangle: Rectangle?
         public let circle: Circle?
@@ -223,6 +275,21 @@ public struct DICOMPresentationState: Sendable, Equatable {
         /// Presentation Pixel Aspect Ratio, vertical then horizontal.
         public let aspectRatio: [Int]?
         public let magnification: Double?
+
+        /// An area by the pixels at its corners, column and row from 1, for the images given; for every image of
+        /// the state without any.
+        public init(references: [ImageReference] = [], left: Int, top: Int, right: Int, bottom: Int, sizeMode: String = "SCALE TO FIT",
+                    pixelSpacing: [Double]? = nil, aspectRatio: [Int]? = nil, magnification: Double? = nil) {
+            self.references = references
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+            self.sizeMode = sizeMode
+            self.pixelSpacing = pixelSpacing
+            self.aspectRatio = aspectRatio
+            self.magnification = magnification
+        }
     }
 
     /// An item of Softcopy VOI LUT Sequence.
@@ -235,6 +302,26 @@ public struct DICOMPresentationState: Sendable, Equatable {
         public let function: String
         /// Whether it gives a table (VOI LUT Sequence) in place of a window.
         public let hasTable: Bool
+
+        /// A window, in the values the Modality LUT of the state gives, for the images given; for every image of
+        /// the state without any.
+        public init(references: [ImageReference] = [], center: Double, width: Double, explanation: String? = nil, function: String = "LINEAR") {
+            self.references = references
+            self.center = center
+            self.width = width
+            self.explanation = explanation
+            self.function = function
+            hasTable = false
+        }
+
+        init(references: [ImageReference], center: Double?, width: Double?, explanation: String?, function: String, hasTable: Bool) {
+            self.references = references
+            self.center = center
+            self.width = width
+            self.explanation = explanation
+            self.function = function
+            self.hasTable = hasTable
+        }
     }
 
     /// The class of the state, as far as its content is read here.

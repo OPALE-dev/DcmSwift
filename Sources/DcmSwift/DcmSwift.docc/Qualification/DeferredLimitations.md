@@ -266,6 +266,17 @@ conformance without that evidence.
 - Exchange generated file-sets with independent tools and representative
   devices before claiming interoperability.
 
+## Grayscale Softcopy Presentation State made
+
+- `DICOMPresentationState.Grayscale` writes windows, a rescale and a
+  Presentation LUT Shape, not Modality, VOI or Presentation LUT tables; the
+  shapes of a Display Shutter, not a Bitmap Display Shutter nor Overlay Planes;
+  no Mask module, Graphic Group, compound graphic or text style.
+- The rescale is one for the state (PS3.3 C.11.1): images whose frames carry
+  different Pixel Value Transformation values cannot share a state made here.
+- The images of a state are of one SOP Class (C.11.11): a state over images
+  of several is refused, not split.
+
 ## Key Object Selection made
 
 - A Key Object Selection over several studies is written without its

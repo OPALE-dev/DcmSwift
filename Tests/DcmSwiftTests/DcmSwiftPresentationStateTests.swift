@@ -510,4 +510,137 @@ final class DcmSwiftPresentationStateTests: XCTestCase {
         XCTAssertEqual(read.advancedBlending?.steps, blending.steps)
         XCTAssertNotNil(read.iccProfile)
     }
+
+    // MARK: A Grayscale state made (A.33.1)
+
+    private func study() -> DataSet {
+        let study = DICOMDataSetBuilder()
+        study.set("PatientName", "SYNTHETIC^STATE")
+        study.set("PatientID", "467")
+        study.set("StudyInstanceUID", "2.25.467.9")
+        study.set("StudyDate", "20261210")
+        study.set("StudyTime", "120000")
+        study.set("StudyID", "1")
+        return study.finish()
+    }
+
+    func testAGrayscaleStateIsWrittenValidAndReadBack() throws {
+        typealias State = DICOMPresentationState
+        // Enhanced CT: the images of a state are of one SOP Class (C.11.11).
+        let ct = "1.2.840.10008.5.1.4.1.1.2.1", cine = ct
+        let first = State.ImageReference(sopClassUID: ct, sopInstanceUID: "2.25.467.1.1")
+        let second = State.ImageReference(sopClassUID: ct, sopInstanceUID: "2.25.467.1.2")
+        let frames = State.ImageReference(sopClassUID: cine, sopInstanceUID: "2.25.467.2.1", frames: [2, 5])
+        let marks = State.Annotation(layer: "Measures", references: [first], texts: [
+            State.Text(text: "Lésion 12 mm", topLeft: .init(x: 34, y: 12), bottomRight: .init(x: 58, y: 20), anchor: .init(x: 30, y: 30),
+                       anchorIsVisible: true),
+            State.Text(text: "Free", anchor: .init(x: 5, y: 6)),
+            // Neither a box nor a point: left out.
+            State.Text(text: "Nowhere"),
+        ], graphics: [
+            State.Graphic(kind: .polyline, points: [.init(x: 10, y: 10), .init(x: 30, y: 10)]),
+            State.Graphic(kind: .polyline, points: [.init(x: 1, y: 1), .init(x: 9, y: 1), .init(x: 9, y: 9), .init(x: 1, y: 1)], isFilled: true),
+            State.Graphic(kind: .circle, points: [.init(x: 32, y: 32), .init(x: 32, y: 40)]),
+            State.Graphic(kind: .ellipse, points: [.init(x: 20, y: 30), .init(x: 40, y: 30), .init(x: 30, y: 25), .init(x: 30, y: 35)]),
+            State.Graphic(kind: .point, points: [.init(x: 3.5, y: 4.5)]),
+            // Not enough points for its type: left out.
+            State.Graphic(kind: .ellipse, points: [.init(x: 1, y: 1)]),
+        ])
+        let frame = State.Annotation(layer: "FRAME", graphics: [
+            State.Graphic(kind: .circle, units: .display, points: [.init(x: 0.5, y: 0.5), .init(x: 0.5, y: 0.75)]),
+        ])
+        let shutter = State.Shutter(rectangle: .init(left: 5, right: 60, upper: 4, lower: 61), circle: .init(centerRow: 32, centerColumn: 33, radius: 28),
+                                    polygon: [(1, 1), (1, 64), (64, 64)], bitmapGroup: nil, presentationValue: 0)
+        let made = State.Grayscale(
+            series: [.init(seriesInstanceUID: "2.25.467.1", images: [first, second]), .init(seriesInstanceUID: "2.25.467.2", images: [frames])],
+            label: "Lung nodule, é", stateDescription: "Contrôle", creator: "SYNTHETIC^AUTHOR",
+            areas: [State.DisplayedArea(references: [first, second], left: 9, top: 9, right: 56, bottom: 56),
+                    State.DisplayedArea(references: [frames], left: 1, top: 1, right: 512, bottom: 512, sizeMode: "TRUE SIZE", pixelSpacing: [0.3, 0.3])],
+            rotation: 270, isFlipped: true, rescale: (-1024, 1, "HU"),
+            windows: [State.VOI(references: [first, second], center: -600, width: 1500, explanation: "Lung"),
+                      State.VOI(references: [frames], center: 127.5, width: 255.25)],
+            presentationShape: "INVERSE", annotations: [marks, frame],
+            layers: [State.Layer(name: "FRAME", order: 1, layerDescription: "Frame", grayscale: 65535)],
+            shutter: shutter, equipment: .init(manufacturer: "Synthetic", modelName: "Test", serialNumber: "0", softwareVersions: "1.0"))
+        let dataSet = try XCTUnwrap(made.dataSet(context: study()))
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("grayscale-state-\(UUID().uuidString).dcm")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try dataSet.writePart10(to: url)
+        if let export = ProcessInfo.processInfo.environment["DCMSWIFT_PR_EXPORT"] {
+            try dataSet.writePart10(to: URL(fileURLWithPath: export).appendingPathComponent("grayscale-state.dcm"))
+        }
+
+        let read = try XCTUnwrap(State(dataSet: XCTUnwrap(DicomFile(forPath: url.path)?.dataset)))
+        XCTAssertEqual(read.kind, .grayscale)
+        XCTAssertEqual(read.issues, [])
+        XCTAssertEqual(read.label, "LUNG NODULE_ _")
+        XCTAssertEqual(read.stateDescription, "Contrôle")
+        XCTAssertEqual(read.creator, "SYNTHETIC^AUTHOR")
+        XCTAssertEqual(read.references, [first, second, frames])
+        XCTAssertTrue(read.applies(to: frames.sopInstanceUID, frame: 4))
+        XCTAssertFalse(read.applies(to: frames.sopInstanceUID, frame: 0))
+        // The layer given first by its order, the one the annotation names added after it.
+        XCTAssertEqual(read.layers.map(\.name), ["FRAME", "MEASURES"])
+        XCTAssertEqual(read.layers.map(\.order), [1, 2])
+        XCTAssertEqual(read.layers.first?.grayscale, 65535)
+        let annotations = read.annotations(for: first.sopInstanceUID)
+        XCTAssertEqual(annotations.map(\.layer), ["FRAME", "MEASURES"])
+        XCTAssertEqual(annotations[0].graphics, frame.graphics)
+        XCTAssertEqual(annotations[1].graphics, Array(marks.graphics.dropLast()))
+        XCTAssertEqual(annotations[1].texts, Array(marks.texts.dropLast()))
+        // Over the other images, the annotation of every image only.
+        XCTAssertEqual(read.annotations(for: second.sopInstanceUID).map(\.layer), ["FRAME"])
+        XCTAssertEqual(read.shutter, shutter)
+        let area = try XCTUnwrap(read.area(for: first.sopInstanceUID))
+        XCTAssertEqual([area.left, area.top, area.right, area.bottom], [9, 9, 56, 56])
+        XCTAssertEqual(area.sizeMode, "SCALE TO FIT")
+        XCTAssertEqual(area.aspectRatio, [1, 1])
+        let trueSize = try XCTUnwrap(read.area(for: frames.sopInstanceUID, frame: 1))
+        XCTAssertEqual(trueSize.sizeMode, "TRUE SIZE")
+        XCTAssertEqual(trueSize.pixelSpacing, [0.3, 0.3])
+        XCTAssertEqual(read.rotation, 270)
+        XCTAssertTrue(read.isFlipped)
+        XCTAssertEqual(read.rescale?.intercept, -1024)
+        XCTAssertEqual(read.rescale?.slope, 1)
+        let window = try XCTUnwrap(read.window(for: second.sopInstanceUID))
+        XCTAssertEqual([window.center, window.width], [-600, 1500])
+        XCTAssertEqual(window.explanation, "Lung")
+        XCTAssertEqual(read.window(for: frames.sopInstanceUID, frame: 1)?.width, 255.25)
+        XCTAssertEqual(read.presentationShape, "INVERSE")
+    }
+
+    func testAGrayscaleStateWithoutImageAreaOrQuarterTurnIsNotMade() throws {
+        typealias State = DICOMPresentationState
+        let image = State.ImageReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUID: "2.25.467.1.1")
+        let area = State.DisplayedArea(left: 1, top: 1, right: 64, bottom: 64)
+        let series = State.Grayscale.Series(seriesInstanceUID: "2.25.467.1", images: [image])
+        XCTAssertNil(State.Grayscale(series: [], label: "A", areas: [area]).dataSet(context: study()))
+        XCTAssertNil(State.Grayscale(series: [series], label: "A", areas: []).dataSet(context: study()))
+        XCTAssertNil(State.Grayscale(series: [series], label: "A", areas: [area], rotation: 45).dataSet(context: study()))
+        // The rescale a state takes from an image: its own, in Hounsfield units for a CT that does not say; none without one.
+        let slice = DICOMDataSetBuilder()
+        slice.set("Modality", "CT")
+        XCTAssertNil(State.Grayscale.rescale(of: slice.finish()))
+        slice.set("RescaleIntercept", "-1024")
+        slice.set("RescaleSlope", "2")
+        let rescale = try XCTUnwrap(State.Grayscale.rescale(of: slice.finish()))
+        XCTAssertEqual([rescale.intercept, rescale.slope], [-1024, 2])
+        XCTAssertEqual(rescale.type, "HU")
+        // Images of two SOP Classes: a state references images of one (C.11.11).
+        let other = State.Grayscale.Series(seriesInstanceUID: "2.25.467.2", images: [.init(sopClassUID: "1.2.840.10008.5.1.4.1.1.4", sopInstanceUID: "2.25.467.2.1")])
+        XCTAssertNil(State.Grayscale(series: [series, other], label: "A", areas: [area]).dataSet(context: study()))
+        // The least a state holds: its images, the area, the Presentation LUT Shape; valid, and nothing else is applied.
+        let least = try XCTUnwrap(State.Grayscale(series: [series], label: "", areas: [area]).dataSet(context: study()))
+        let findings = DICOMIODValidator().validate(least).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+        let read = try XCTUnwrap(State(dataSet: least))
+        XCTAssertEqual(read.issues, [])
+        XCTAssertEqual(read.label, "PRESENTATION")
+        XCTAssertNil(read.rotation)
+        XCTAssertNil(read.shutter)
+        XCTAssertTrue(read.windows.isEmpty && read.annotations.isEmpty && read.layers.isEmpty)
+        XCTAssertEqual(read.presentationShape, "IDENTITY")
+    }
 }
