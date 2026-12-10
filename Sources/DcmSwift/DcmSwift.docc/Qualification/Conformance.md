@@ -685,6 +685,21 @@ the original values of de-identified attributes.
 `openssl cms` opens the envelopes DcmAnonymize writes, and DcmAnonymize opens
 those `openssl cms` makes, with both key transports.
 
+### Trace of a modification (PS3.3 C.12.1, C.12.1.1.9)
+
+`DICOMModificationTrail` writes into the instance what changed it.
+
+| Requirement | Behavior |
+| --- | --- |
+| Original Attributes Sequence (0400,0561) | One Item a modification, after the Items present: the Modified Attributes Sequence (0400,0550) with a single Item, Attribute Modification DateTime (0400,0562) with its UTC offset, Modifying System (0400,0563), Source of Previous Values (0400,0564), empty unless given, and Reason for the Attribute Modification (0400,0565): COERCE, CORRECT, or CONVERT |
+| Values recorded | Top-level attributes compared by their encoding in Explicit VR Little Endian: those replaced or removed with their previous value, a Sequence whole when anything within it changed; those added with an empty value (PS3.3 C.12.1.1.9.1); nothing when nothing changed. The File Meta Information, Group Lengths, Data Set Trailing Padding, and the two trace Sequences are not compared |
+| Contributing Equipment Sequence (0018,A001) | One Item a contribution, after the Items present: Purpose of Reference Code Sequence (0040,A170) with a code of CID 7005 (109102 Processing, 109103 Modifying, 109104 De-identifying Equipment, or another given), Manufacturer, and, when given, Manufacturer's Model Name, Software Versions, Contribution DateTime, and Contribution Description |
+| Copy of an element | `DICOMModificationTrail.copy(_:)`: an element and its Items copied through their Explicit VR Little Endian encoding, sharing nothing with the original |
+| Not done | The Nonconforming Modified Attributes Sequence (0400,0551); attributes changed in the File Meta Information |
+
+DCMTK `dcmdump` reads the files written with both Sequences, and the IOD
+validator finds nothing in them it did not find before.
+
 ### Other security profiles
 
 The Attribute Confidentiality Profiles other than the Basic Application
