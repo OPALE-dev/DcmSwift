@@ -363,6 +363,10 @@ public struct DICOMKeyObjectSelection: Sendable {
         public static let dataRetentionPolicyExpired = DICOMSRCodes.dcm("113039", "Data Retention Policy Expired")
     }
 
+    /// The titles a document may take: the codes of CID 7010 in the edition of the terminology, "Of Interest"
+    /// the first. TID 2010 asks a Document Title Modifier with some of them, such as "Best In Set".
+    public static var documentTitles: [DICOMCode] { DICOMTerminology.shared.codes(in: 7010) }
+
     /// Document title, CID 7010.
     public var title: DICOMCode
     /// Document Title Modifiers (113011, DCM), such as a CID 7011 reason.

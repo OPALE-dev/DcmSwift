@@ -70,6 +70,11 @@ let selection = DICOMKeyObjectSelection(title: DICOMKeyObjectSelection.Titles.re
 let dataSet = selection.document().dataSet(context: anyInstance)
 ```
 
+``DICOMKeyObjectSelection/documentTitles`` lists the titles of CID 7010. A
+reference names the frames selected of a multi-frame image
+(`DICOMSRReference(sopClassUID:sopInstanceUID:frames:)`), and its study and
+series for the Current Requested Procedure Evidence Sequence.
+
 ## Radiation dose, CAD and ultrasound
 
 ``DICOMRadiationDoseReport`` reads CT, projection X-ray, radiopharmaceutical

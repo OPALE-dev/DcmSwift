@@ -91,6 +91,44 @@ final class DcmSwiftReportTemplateTests: XCTestCase {
         XCTAssertEqual(back.references.map(\.seriesInstanceUID), [image, second, pdf].map(\.seriesInstanceUID))
     }
 
+    /// A selection of frames written in the study of its images (PS3.3 A.35.4, C.17.6): valid against its IOD and
+    /// TID 2010, its frames and its evidence read back.
+    func testKeyObjectSelectionOfFramesIsWrittenValidAndReadBack() throws {
+        let context = DcmSwiftIODValidationTests.secondaryCaptureImage()
+        let study = try XCTUnwrap(context.string(forTag: "StudyInstanceUID"))
+        let cine = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.12.1", sopInstanceUID: "1.2.826.0.1.3680043.10.9.4",
+                                    frames: [3, 7], studyInstanceUID: study, seriesInstanceUID: "1.2.826.0.1.3680043.10.9.13")
+        let whole = DICOMSRReference(sopClassUID: "1.2.840.10008.5.1.4.1.1.2", sopInstanceUID: "1.2.826.0.1.3680043.10.9.5",
+                                     studyInstanceUID: study, seriesInstanceUID: "1.2.826.0.1.3680043.10.9.14")
+        // Every title of CID 7010 is offered, "Of Interest" the first.
+        let titles = DICOMKeyObjectSelection.documentTitles
+        XCTAssertTrue(titles.first?.sameConcept(as: DICOMKeyObjectSelection.Titles.ofInterest) == true)
+        XCTAssertTrue(titles.contains { $0.sameConcept(as: DICOMKeyObjectSelection.Titles.forTeaching) })
+        let selection = DICOMKeyObjectSelection(title: DICOMKeyObjectSelection.Titles.forTeaching, description: "Sténose, incidence à 30°",
+                                                references: [cine, whole])
+        var document = selection.document()
+        document.equipment = .init(manufacturer: "Synthetic", modelName: "Test", serialNumber: "0", softwareVersions: "1.0")
+        XCTAssertEqual(DICOMSRTemplateValidator.validate(document), [])
+        let dataSet = document.dataSet(context: context)
+        let findings = DICOMIODValidator().validate(dataSet).findings
+        XCTAssertTrue(findings.isEmpty, findings.map(\.description).joined(separator: "\n"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("key-object-\(UUID().uuidString).dcm")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try dataSet.writePart10(to: url)
+        if let export = ProcessInfo.processInfo.environment["DCMSWIFT_SR_EXPORT"] {
+            try dataSet.writePart10(to: URL(fileURLWithPath: export).appendingPathComponent("key-object-frames.dcm"))
+        }
+        let read = try XCTUnwrap(DicomFile(forPath: url.path)?.dataset)
+        XCTAssertEqual(read.string(forTag: "SOPClassUID"), DICOMStructuredReport.keyObjectSelection)
+        XCTAssertEqual(read.string(forTag: "Modality"), "KO")
+        XCTAssertEqual(read.string(forTag: "StudyInstanceUID"), study)
+        var back = try XCTUnwrap(DICOMKeyObjectSelection(document: XCTUnwrap(DICOMStructuredReport(dataSet: read))))
+        back.locate(in: read)
+        XCTAssertTrue(back.title.sameConcept(as: DICOMKeyObjectSelection.Titles.forTeaching))
+        XCTAssertEqual(back.description, "Sténose, incidence à 30°")
+        XCTAssertEqual(back.references, [cine, whole])
+    }
+
     func testCTDoseReportRoundTrip() throws {
         typealias C = DICOMRadiationDoseReport.Codes
         let chest = DICOMCode("816094009", scheme: "SCT", meaning: "Chest")

@@ -266,6 +266,11 @@ conformance without that evidence.
 - Exchange generated file-sets with independent tools and representative
   devices before claiming interoperability.
 
+## Key Object Selection made
+
+- A Key Object Selection over several studies is written without its
+  Identical Documents Sequence (C.17.6.2).
+
 ## Advanced Blending Presentation State
 
 - `DICOMPresentationState.AdvancedBlending` reads the inputs and steps and blends
