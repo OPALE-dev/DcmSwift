@@ -25,10 +25,21 @@ image.dcm: 2 error, 1 warning, 1 information against CT Image IOD Module Table
   information: CT Image IOD Module Table: (0018,1623) is in no module of the IOD; a Standard Extended SOP Class may add it [PS3.3 Section A.3.3]
 ```
 
+Then the Pixel Data is checked against the attributes that describe it
+(``DICOMPixelDataCheck``): its length and padding, samples with bits set
+outside Bits Stored, Smallest and Largest Image Pixel Value, Pixel Padding
+Value, and the Overlay Planes. Nothing is corrected:
+
+```text
+  error: pixel data (7FE0,0010): Pixel Data holds 48 bytes; Rows 4, Columns 4, Samples per Pixel 1, Bits Allocated 16 and Number of Frames 2 require 64: 16 bytes are missing [PS3.5 8.1.1]
+  warning: pixel data (0028,0107): Largest Image Pixel Value is 4095; the largest stored value is 900 [PS3.3 C.7.6.3]
+```
+
 | Option | Effect |
 | --- | --- |
 | `--recursive` | Also validates the files of subdirectories |
 | `--quiet` | Prints only the files with findings |
+| `--lossless` | Verifies lossless compression: each frame is decoded, encoded again in the same Transfer Syntax, decoded and compared |
 | `--summary` | Prints the number of findings of each kind and severity, and of the absent attributes whose condition, in prose, was not evaluated |
 
 A file without errors is valid, its warnings and information listed after

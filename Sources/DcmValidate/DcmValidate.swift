@@ -18,8 +18,10 @@ struct DcmValidate: ParsableCommand {
             outside the Defined Terms and the codes outside their Context Group \
             (warnings, or errors for a non-extensible Defined group), and the standard \
             attributes no module of the IOD holds (information), with the part of the \
-            Standard that states the rule. Exits with 1 when a file has errors or cannot \
-            be read.
+            Standard that states the rule. Then checks the Pixel Data against the \
+            attributes that describe it: its length, bits set outside Bits Stored, \
+            Smallest and Largest Image Pixel Value, Pixel Padding Value, and the Overlay \
+            Planes. Exits with 1 when a file has errors or cannot be read.
             """)
 
     @Argument(help: "DICOM files, or directories of DICOM files")
@@ -33,6 +35,9 @@ struct DcmValidate: ParsableCommand {
 
     @Flag(name: .shortAndLong, help: "Print the number of findings of each kind and severity at the end")
     var summary: Bool = false
+
+    @Flag(name: .long, help: "Verify lossless compression: decode each frame, encode it again, decode and compare")
+    var lossless: Bool = false
 
     mutating func run() throws {
         let validator = DICOMIODValidator()
@@ -49,8 +54,14 @@ struct DcmValidate: ParsableCommand {
             unevaluated += report.unevaluatedConditions
             for finding in report.findings { counts["\(Self.name(finding.severity)) \(finding.kind.rawValue)", default: 0] += 1 }
             if !report.isValid { failed = true }
+            // The Pixel Data against its own attributes (PS3.5 8.1.1, PS3.3 C.7.6.3, C.9.2).
+            var pixels = DICOMPixelDataCheck.checks(of: dataSet) ?? []
+            if lossless { pixels += DICOMPixelDataCheck.losslessRoundTrip(of: dataSet) ?? [] }
+            for check in pixels { counts["\(check.severity.rawValue) pixel data", default: 0] += 1 }
+            if pixels.contains(where: { $0.severity == .error }) { failed = true }
+            defer { for check in pixels { print("  \(check.severity.rawValue): pixel data \(check.tag): \(check.message) [\(check.reference)]") } }
             if report.findings.isEmpty {
-                if !quiet { print("\(path): valid \(report.iod ?? "")") }
+                if !quiet || !pixels.isEmpty { print("\(path): valid \(report.iod ?? "")\(pixels.isEmpty ? "" : ", \(pixels.count) on the Pixel Data")") }
                 continue
             }
             if report.isValid {

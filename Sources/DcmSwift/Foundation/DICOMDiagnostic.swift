@@ -6,7 +6,8 @@ import Foundation
 /// with the templates of another language.
 ///
 /// Read failures (``DicomReadFailure``, ``DicomSkippedRange``), encoding checks
-/// (``ValidationResult``), and IOD findings (``DICOMIODFinding``) carry one.
+/// (``ValidationResult``), IOD findings (``DICOMIODFinding``), and checks of
+/// the Pixel Data (``DICOMPixelDataCheck``) carry one.
 public struct DICOMDiagnostic: Sendable, Equatable, CustomStringConvertible {
     /// An argument of a template: text shown as it is, such as a tag, a
     /// number or a UID, or another message, translated in turn.
@@ -229,6 +230,40 @@ public enum DICOMDiagnosticTemplate: String, CaseIterable, Sendable {
     case encapsulatedSTLSize = "the binary STL declares %1$@ triangles, %2$@ bytes, but holds %3$@"
     case encapsulatedSTLShort = "the document is shorter than the 84 bytes of a binary STL header"
     case encapsulatedNotText = "the document is not UTF-8 text, as %1$@ files are"
+
+    // MARK: Pixel Data (DICOMPixelDataCheck, PS3.3 C.7.6.3, C.9.2; PS3.5 8.1.1)
+
+    case pixelAttributeMissing = "%1$@ is missing: the Pixel Data is not checked against the Image Pixel description"
+    case pixelAttributeInvalid = "%1$@ is not valid (%2$@): the Pixel Data is not checked against the Image Pixel description"
+    case pixelDataNotChecked = "the Pixel Data is not checked: %1$@"
+    case pixelDataTooShort = "Pixel Data holds %1$@ bytes; Rows %2$@, Columns %3$@, Samples per Pixel %4$@, Bits Allocated %5$@ and Number of Frames %6$@ require %7$@: %8$@ bytes are missing"
+    case pixelDataTooLong = "Pixel Data holds %1$@ bytes; Rows %2$@, Columns %3$@, Samples per Pixel %4$@, Bits Allocated %5$@ and Number of Frames %6$@ require %7$@: %8$@ bytes follow the last frame"
+    case pixelDataPaddingByte = "the byte that pads Pixel Data to an even length is %1$@H, not 00H"
+    case photometricOfCompressedPixelData = "Photometric Interpretation %1$@ is used with compressed Pixel Data only; this Pixel Data is native"
+    case pixelValuesNotScanned = "the sample values were not checked: Pixel Data holds %1$@ bytes, more than the %2$@ read for this check"
+    case pixelUnusedBitsSet = "%1$@ of %2$@ samples have a value outside the %3$@ Bits Stored (High Bit %4$@): bit %5$@ set outside the stored bits"
+    case smallestAboveLargest = "Smallest Image Pixel Value %1$@ is above Largest Image Pixel Value %2$@"
+    case smallestPixelValueMismatch = "Smallest Image Pixel Value is %1$@; the smallest stored value is %2$@"
+    case largestPixelValueMismatch = "Largest Image Pixel Value is %1$@; the largest stored value is %2$@"
+    case pixelPaddingOutOfRange = "%1$@ %2$@ is outside the values Bits Stored and Pixel Representation allow (%3$@ to %4$@)"
+    case pixelPaddingLimitAlone = "Pixel Padding Range Limit is present without Pixel Padding Value"
+    case pixelPaddingNotMonochrome = "Pixel Padding Value is present, but Photometric Interpretation is %1$@: padding applies to MONOCHROME1 and MONOCHROME2 images"
+    case overlayMissingSize = "Overlay %1$@: Overlay Rows or Overlay Columns is missing or zero"
+    case overlayMissingData = "Overlay %1$@: neither Overlay Data nor a bit of the Pixel Data holds the plane"
+    case overlayDataTooShort = "Overlay %1$@: Overlay Data holds %2$@ bits, fewer than the %3$@ of its rows, columns and frames"
+    case overlayDataTooLong = "Overlay %1$@: Overlay Data holds %2$@ bytes; its rows, columns and frames require %3$@"
+    case overlayEmbedded = "Overlay %1$@ is stored in bit %2$@ of the Pixel Data, a form retired from the Standard"
+    case overlayPixelDataUnreadable = "Overlay %1$@ lies in a Pixel Data that cannot be read: %2$@"
+    case overlayBitWithinStored = "Overlay %1$@: bit %2$@ of the Pixel Data is among the Bits Stored, part of the pixel values"
+    case overlayUnknownType = "Overlay %1$@: Overlay Type \"%2$@\" is neither G nor R"
+    case overlayBitsAllocated = "Overlay %1$@: Overlay Bits Allocated is %2$@, not 1, beside Overlay Data"
+    case overlayBitPosition = "Overlay %1$@: Overlay Bit Position is %2$@, not 0, beside Overlay Data"
+    case overlayMissingOrigin = "Overlay %1$@: Overlay Origin is missing or does not hold two values"
+
+    case losslessNotVerifiable = "the compression is not verified: %1$@ is not a reversible Transfer Syntax that can be encoded again"
+    case losslessNotVerified = "the compression is not verified: %1$@"
+    case losslessFrameDiffers = "frame %1$@ is not the same once decoded, encoded again as %2$@ and decoded: %3$@ of %4$@ bytes differ, the first at byte %5$@"
+    case losslessFramesIdentical = "%1$@ frames decoded, encoded again as %2$@ and decoded: every sample is the same"
 
     // MARK: Media Storage Directory (DicomDir, PS3.3 Annex F, PS3.10 8)
 

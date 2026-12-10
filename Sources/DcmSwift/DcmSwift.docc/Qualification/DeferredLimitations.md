@@ -73,6 +73,14 @@ conformance without that evidence.
   a general streaming Data Set API.
 - Serializing deferred values may materialize them in memory; implement bounded
   streaming output and test source-file changes during a write.
+- `DICOMPixelDataCheck` reads the sample values of native integer Pixel Data
+  only: the bits and the Smallest and Largest values of encapsulated or float
+  Pixel Data are not checked, nor those of color images, of the frames one by
+  one, or of a series (Smallest/Largest Pixel Value in Series). Pixel Padding
+  Value is checked against the range of the stored values, not against the
+  values present. The lossless round trip compares DcmSwift's decoder with
+  DcmSwift's encoder: it does not compare with another implementation, and
+  JPEG 2000 Part 2 and JPEG Lossless process 15 are not verified.
 - Native Pixel Data rendering does not yet apply Overlay Planes (60xx),
   Pixel Padding Value and Range, Presentation States, ICC profiles, or Real
   World Value Mapping. The Supplemental Palette and the Enhanced Palette Color
