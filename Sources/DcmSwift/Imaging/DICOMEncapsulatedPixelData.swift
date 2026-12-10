@@ -8,6 +8,11 @@ import Foundation
 /// image are components of one or more component collections, each encoded
 /// as a codestream whose Fragments hold no other collection (PS3.5 A.4.4).
 /// Frames are then decoded a collection at a time and cannot be read encoded.
+///
+/// Under the MPEG-2, MPEG-4 AVC/H.264 and HEVC/H.265 Transfer Syntaxes, the
+/// Fragments of a multi-frame image hold one video stream, fragmented as the
+/// encoder likes (PS3.5 8.2.5 to 8.2.8): no Fragment is a frame, and the
+/// pictures are read from the stream by ``DICOMVideoStream``.
 public struct DICOMEncapsulatedPixelData {
     /// Transfer Syntaxes whose multi-frame images are component collections.
     public static let collectionTransferSyntaxUIDs: Set<String> = [
@@ -27,6 +32,9 @@ public struct DICOMEncapsulatedPixelData {
     /// The Fragment indices of each component collection, for a multi-frame
     /// image under a collection Transfer Syntax; nil otherwise.
     public let collectionFragments: [Range<Int>]?
+    /// The Fragment indices of the video stream that holds every frame, for
+    /// a multi-frame image under a video Transfer Syntax; nil otherwise.
+    public let streamFragments: Range<Int>?
     private let collections = CollectionCache()
 
     /// Locates the frames of the encapsulated Pixel Data of a Data Set with
@@ -74,9 +82,14 @@ public struct DICOMEncapsulatedPixelData {
         var frameLengths: [Int]?
         var frameFragments: [Range<Int>] = []
         var collectionFragments: [Range<Int>]?
+        var streamFragments: Range<Int>?
         let basicOffsets = Self.unsigned(offsetTable, width: 4)
 
-        if frames > 1, Self.collectionTransferSyntaxUIDs.contains(uid) {
+        if frames > 1, DICOMVideoStream.codec(ofTransferSyntax: uid) != nil {
+            // One stream for every frame, in as many Fragments as it takes
+            // (PS3.5 8.2.5 to 8.2.8): the stream is the unit, not the Fragment.
+            streamFragments = 0..<fragments.count
+        } else if frames > 1, Self.collectionTransferSyntaxUIDs.contains(uid) {
             // Offset tables locate frames, which a collection does not
             // separate: codestreams start Fragments instead.
             guard let starts = Self.codestreamStarts(in: fragments, transferSyntaxUID: uid) else {
@@ -151,13 +164,15 @@ public struct DICOMEncapsulatedPixelData {
         self.frameFragments = frameFragments
         self.frameLengths = frameLengths
         self.collectionFragments = collectionFragments
+        self.streamFragments = streamFragments
     }
 
     /// The number of Fragments, the Basic Offset Table item excluded.
     public var fragmentCount: Int { fragments.count }
 
     /// The frame a Fragment belongs to, by the Fragment's index after the
-    /// Basic Offset Table item; nil under a component collection.
+    /// Basic Offset Table item; nil under a component collection or a
+    /// video stream.
     public func frame(ofFragment fragment: Int) -> Int? {
         frameFragments.firstIndex { $0.contains(fragment) }
     }
@@ -173,6 +188,10 @@ public struct DICOMEncapsulatedPixelData {
         if collectionFragments != nil {
             throw DICOMPixelDataError.invalidAttribute(
                 "PixelData", "frame \(frame) is a component of a JPEG 2000 Part 2 component collection")
+        }
+        if streamFragments != nil {
+            throw DICOMPixelDataError.invalidAttribute(
+                "PixelData", "frame \(frame) is a picture of a video stream, read by DICOMVideoStream")
         }
         guard frameFragments.indices.contains(frame) else {
             throw DICOMPixelDataError.frameOutOfRange(frame, numberOfFrames: frameFragments.count)

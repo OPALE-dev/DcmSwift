@@ -268,6 +268,33 @@ final class DcmSwiftVideoStreamTests: XCTestCase {
                        [.frameCount(pictures: 1, numberOfFrames: 3)])
     }
 
+    /// PS3.5 8.2.5 to 8.2.8: the Fragments hold one stream of every frame,
+    /// fragmented or not; none is a frame, and the stream is not refused
+    /// for want of an offset table.
+    func testTheFramesOfAVideoAreLocatedInItsStreamNotInItsFragments() throws {
+        let syntaxes = ["1.2.840.10008.1.2.4.100", "1.2.840.10008.1.2.4.101.1", "1.2.840.10008.1.2.4.102",
+                        "1.2.840.10008.1.2.4.102.1", "1.2.840.10008.1.2.4.106.1", "1.2.840.10008.1.2.4.107"]
+        for uid in syntaxes {
+            for fragments in [[[0, 0, 1, 0xB3]], [[0, 0, 1, 0xB3], [1, 2], [3, 4], [5, 6]]] as [[[UInt8]]] {
+                let dataset = Self.dataSet(uid, fragments: fragments, frames: 60)
+                let pixels = try DICOMEncapsulatedPixelData(dataset: dataset)
+                XCTAssertEqual(pixels.streamFragments, 0..<fragments.count, uid)
+                XCTAssertEqual(pixels.frameFragments, [], uid)
+                XCTAssertNil(pixels.collectionFragments, uid)
+                XCTAssertNil(pixels.frame(ofFragment: 0), uid)
+                XCTAssertThrowsError(try pixels.encodedFrame(0), uid)
+            }
+        }
+        // A single frame is the whole stream, as for any encapsulated image.
+        let single = try DICOMEncapsulatedPixelData(
+            dataset: Self.dataSet("1.2.840.10008.1.2.4.102.1", fragments: [[1, 2], [3, 4]], frames: 1))
+        XCTAssertNil(single.streamFragments)
+        XCTAssertEqual(try single.encodedFrame(0), Data([1, 2, 3, 4]))
+        // Another Transfer Syntax still wants a frame it can locate.
+        XCTAssertThrowsError(try DICOMEncapsulatedPixelData(
+            dataset: Self.dataSet("1.2.840.10008.1.2.4.50", fragments: [[0xFF, 0xD8]], frames: 60)))
+    }
+
     func testANonVideoTransferSyntaxIsRefused() {
         let dataset = Self.dataSet("1.2.840.10008.1.2.4.50", fragments: [[0xFF, 0xD8]], frames: 1)
         XCTAssertThrowsError(try DICOMVideoStream(dataset: dataset))
