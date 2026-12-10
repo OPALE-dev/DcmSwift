@@ -62,3 +62,7 @@ color-*.dcm are synthetic 16 x 2 color images written by pydicom 3.0.2
 YBR_FULL_422, and PALETTE COLOR with segmented 16-bit palettes.
 color-pydicom.json holds, per pixel, the stored samples and the RGB that
 pydicom's convert_color_space or apply_color_lut returns.
+
+deflated-dcmtk.dcm is grayscale-rescale-window.dcm written in Deflated
+Explicit VR Little Endian by DCMTK 3.7.0 (dcmconv +td), an independent
+encoder of PS3.5 A.5.

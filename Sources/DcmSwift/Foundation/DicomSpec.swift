@@ -733,7 +733,17 @@ public class DicomSpec: NSObject, XMLParserDelegate {
                 }
             }
         }
-        check(dataset.allElements)
+        // A deflated data set is read from its inflated bytes, so its
+        // elements' offsets count from the start of that stream, not from the
+        // file: the File Meta Information, which is not deflated (PS3.5 A.5),
+        // is then an encoding apart, checked on its own.
+        if let syntax = dataset.transferSyntax, TransferSyntax.deflatesDataSet(syntax.tsUID) {
+            let meta = dataset.allElements.filter { $0.group == DicomConstants.metaInformationGroup }
+            check(meta)
+            check(dataset.allElements.filter { $0.group != DicomConstants.metaInformationGroup })
+        } else {
+            check(dataset.allElements)
+        }
         return results
     }
 

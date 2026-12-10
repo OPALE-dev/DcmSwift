@@ -81,6 +81,15 @@ final class DcmSwiftIODItemsAndTermsTests: XCTestCase {
         XCTAssertEqual(findings(dataSet(segmentation, [("BitsAllocated", UInt16(12))]), at: ["00280100"]).map(\.kind), [.unexpectedValue])
     }
 
+    func testNoListHoldsWhenNoConditionDoes() throws {
+        // Number of Frames of a whole slide image: 1 for a thumbnail, a label or an overview; any for a volume.
+        let slide = "1.2.840.10008.5.1.4.1.1.77.1.6"
+        XCTAssertEqual(findings(dataSet(slide, [("ImageType", "ORIGINAL\\PRIMARY\\VOLUME\\NONE"), ("NumberOfFrames", "256")]),
+                                at: ["00280008"]), [])
+        let found = findings(dataSet(slide, [("ImageType", "ORIGINAL\\PRIMARY\\LABEL\\NONE"), ("NumberOfFrames", "2")]), at: ["00280008"])
+        XCTAssertEqual(found.map(\.kind), [.unexpectedValue])
+    }
+
     func testTheResourceHoldsTheListsForOneValueAndUnderACondition() throws {
         let specification = DICOMIODSpecification.shared
         let seriesType = try XCTUnwrap(specification.table("C.8-60")?.entries.first { $0.tag == "00541000" })

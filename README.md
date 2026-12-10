@@ -269,6 +269,7 @@ on every platform.
 | Audit trail (PS3.15 A.5 to A.7) | <ul><li><code>DICOMAuditMessage</code> for the fifteen messages of A.5.3; <code>DcmServer --audit</code> over syslog TLS or UDP</li><li>Messages validated against the A.5.1 schema and parsed by an independent RFC 5424 parser</li></ul> |
 | Digital Signatures (PS3.15 C) | <ul><li><code>DICOMDigitalSigner</code>, <code>DICOMSignatureVerification</code>, and <code>DcmSign</code>: Base RSA profile, at the top level and in Sequence Items</li><li>Verification reports why a signature is invalid (MAC or signature mismatch, missing elements), the MAC parameters, purpose, and Certificate of Signer, with trust evaluation on Apple platforms</li><li>Signatures checked by DCMTK dcmsign, and dcmsign signatures checked by DcmSwift, on the pydicom test files and the local corpus</li></ul> |
 | Encrypted attributes (PS3.3 C.12.1.1.4) | <ul><li><code>DICOMEncryptedAttributes</code>; <code>DcmAnonymize --encrypt-for</code> and <code>--restore-with</code></li><li>CMS envelopes exchanged with <code>openssl cms</code> both ways</li></ul> |
+| Trace of a modification (PS3.3 C.12.1) | <ul><li><code>DICOMModificationTrail</code>: Original Attributes Sequence with the values replaced, removed, or added, and Contributing Equipment Sequence</li><li>Deep copy of a Data Element</li></ul> |
 
 ## Command-line tools
 
