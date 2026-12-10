@@ -40,6 +40,27 @@ The writer calculates record offsets from the final Explicit VR Little Endian
 layout, validates the hierarchy and required keys before writing, and rejects
 invalid PS3.10 Referenced File IDs.
 
+## Write a File-set
+
+``DICOMFileSetWriter`` makes the folder of a medium from Part 10 files: the
+files, copied as they are under File IDs of the mandated repertoire
+(`DICOM\PT000001\ST000001\SE000001\IM000001`), and the DICOMDIR, with one
+record a SOP Instance, of the type of its SOP Class
+(``DICOMDirectoryRecordType/referencing(sopClassUID:)``).
+
+```swift
+let result = try DICOMFileSetWriter.write(files, to: folder,
+                                          options: .init(fileSetID: "EXPORT_1"))
+result.outOfProfile   // written, but not in Explicit VR Little Endian
+result.excluded       // left out, each with its reason
+```
+
+The General Purpose profile (PS3.11 Annex D) allows Explicit VR Little Endian
+only: an instance in another Transfer Syntax is written and reported, or left
+out with `excludesOutOfProfile`. A file that is not Part 10, has no study or
+series, repeats an instance, or whose record cannot be given its Type 1 keys is
+left out and reported. Limits are listed in <doc:DeferredLimitations>.
+
 ## Validate
 
 | Method | Checks |
@@ -49,7 +70,9 @@ invalid PS3.10 Referenced File IDs.
 
 Unknown, retired, and misplaced record types are diagnostics only: the
 DICOMDIR still loads and `directoryRecordTree` keeps those records and their
-children. Offset-graph errors still reject the file.
+children. Offset-graph errors still reject the file;
+`directoryRecordOutline` then shows what the offsets reach and the records
+they leave as orphans, each orphan being also a finding of its own.
 
 Record keys are validated as follows:
 

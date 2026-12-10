@@ -98,7 +98,7 @@ aborting the process; debug builds keep their assertions:
 
 | Capability | Current status |
 | --- | --- |
-| Basic DICOMDIR | <ul><li>Legacy PATIENT/STUDY/SERIES/IMAGE and generic typed record-tree read/write</li><li>Lossless view of all current F.4-1 types</li><li>Validation of serialized Item offsets, complete reachability, all unconditional top-level F.5 keys, common Type 1C keys, File-set/File IDs, the consistency flag, and referenced Part 10 identities</li></ul> |
+| Basic DICOMDIR | <ul><li>Legacy PATIENT/STUDY/SERIES/IMAGE and generic typed record-tree read/write</li><li>Lossless view of all current F.4-1 types</li><li>Validation of serialized Item offsets, complete reachability, all unconditional top-level F.5 keys, common Type 1C keys, File-set/File IDs, the consistency flag, and referenced Part 10 identities</li><li>A tolerant outline of a directory whose offsets do not hold together: reached records and orphans</li><li>File-set creation from Part 10 files (`DICOMFileSetWriter`): files copied unchanged under `DICOM\PTnnnnnn\STnnnnnn\SEnnnnnn\IMnnnnnn`, one record a SOP Instance with the type of its SOP Class, instances outside the Explicit VR Little Endian of the General Purpose profile (PS3.11 Annex D) reported or left out</li></ul> |
 | PS3.12 media profiles | Not qualified; no media-profile conformance claim |
 | DICOM JSON Model | PS3.18 Annex F, encode and decode (see below) |
 | Native DICOM Model XML | PS3.19 A.1, encode and decode (see below) |

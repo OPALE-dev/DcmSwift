@@ -264,7 +264,25 @@ conformance without that evidence.
   storage application profiles. Current Basic DICOMDIR support is not a
   PS3.12 or application-profile conformance claim.
 - Exchange generated file-sets with independent tools and representative
-  devices before claiming interoperability.
+  devices before claiming interoperability. `DICOMFileSetWriter` is checked
+  with DCMTK `dcmdump` only.
+- `DICOMFileSetWriter` limits:
+  - it checks the Transfer Syntax of the General Purpose profile (PS3.11
+    Annex D) and nothing else of a profile: neither the physical medium
+    and its file system (PS3.12), nor the SOP Classes of a profile that
+    restricts them; no other profile is known;
+  - an instance outside the profile is written as it is or left out, never
+    transcoded;
+  - the records of the Root Directory Entity other than PATIENT (hanging
+    protocols, palettes, implant templates, inventories) are not written:
+    such instances are left out;
+  - a Type 1 key the instance lacks is given a value (19000101, 000000, OT,
+    a number in sequence) and reported; no Icon Image is made; optional
+    keys are not copied;
+  - patients are told apart by Patient ID, then by name when it is empty;
+    two instances that disagree on the keys of their patient, study or
+    series are recorded with those of the first one read;
+  - an existing File-set is not added to; no File-set Descriptor is written.
 
 ## Grayscale Softcopy Presentation State made
 
@@ -548,8 +566,11 @@ conformance without that evidence.
   - the HTTP trace of the user agent lacks the Host and framing header
     fields AsyncHTTPClient adds, and the end of a response stream its caller
     stops reading; UPS event notifications over WebSocket are not traced.
-- Messages: the DICOMDIR validation messages are not templates of
-  `DICOMDiagnosticTemplate`; they are carried verbatim, in English.
+- Messages: the DICOMDIR findings on the container, the record graph, the
+  record types, the Type 1 and Type 2 keys, and the referenced files are
+  templates of `DICOMDiagnosticTemplate`; those on Icon Images, coded entries,
+  SOP Instance Reference Items, and the Scope of Inventory are still carried
+  verbatim, in English.
 - TLS: BoringSSL has no CCM suites, so a server does not offer every suite B.13
   lists (TLS_ECDHE_ECDSA_WITH_AES_*_CCM*, TLS_AES_128_CCM*_SHA256), nor the
   optional Camellia and DHE ones. Certificate key sizes and signature hashes
