@@ -293,4 +293,62 @@ final class DcmSwiftCompressionTests: XCTestCase {
         XCTAssertNil(Target(transferSyntaxUID: TransferSyntax.explicitVRLittleEndian))
         XCTAssertNil(Target(transferSyntaxUID: TransferSyntax.deflatedExplicitVRLittleEndian))
     }
+
+    func testTheRateOfALossyTargetIsBoundedAsItsEncoderIsAndReachesTheFile() throws {
+        func description(_ file: DicomFile) throws -> DICOMPixelDescription { try DICOMPixelDescription(dataset: XCTUnwrap(file.dataset)) }
+        let mono8 = try description(image(allocated: 8, stored: 8))
+        let mono12 = try description(image())
+        // The bounds of each encoder, said before anything is encoded.
+        XCTAssertNil(DICOMCompression.refusal(.jpegBaseline(quality: 1), for: mono8))
+        XCTAssertNil(DICOMCompression.refusal(.jpegBaseline(quality: 100), for: mono8))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegBaseline(quality: 0), for: mono8))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegExtended(quality: 101), for: mono12))
+        XCTAssertNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 127), for: mono8))
+        XCTAssertEqual(DICOMCompression.refusal(.jpegLSNearLossless(near: 128), for: mono8), "NEAR 128 is not from 1 to 127 for 8 bits stored",
+                       "T.87 C.2.1: at most half the largest value")
+        XCTAssertNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 255), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 256), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 0), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpeg2000(ratio: 1), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpeg2000(ratio: .infinity), for: mono12))
+        XCTAssertNil(DICOMCompression.refusal(.jpeg2000(ratio: 1.5), for: mono12))
+        XCTAssertNil(DICOMCompression.refusal(.jpegXL(distance: 0.01), for: mono12))
+        XCTAssertNil(DICOMCompression.refusal(.jpegXL(distance: 25), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegXL(distance: 0.005), for: mono12))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegXL(distance: 26), for: mono12))
+        let near = try image(allocated: 8, stored: 8)
+        XCTAssertThrowsError(try DICOMCompression.compress(XCTUnwrap(near.dataset), from: TransferSyntax.explicitVRLittleEndian,
+                                                           to: .jpegLSNearLossless(near: 200), newSOPInstanceUID: "2.25.13")) { error in
+            XCTAssertEqual(error as? DICOMCompression.Failure, .refused("NEAR 200 is not from 1 to 127 for 8 bits stored"))
+        }
+
+        // A rate set is the one encoded: told in Derivation Description, and a stronger one compresses more.
+        let pairs: [(Target, Target, String, Bool)] = [
+            (.jpegBaseline(quality: 95), .jpegBaseline(quality: 30), "quality 30", true),
+            (.jpegExtended(quality: 95), .jpegExtended(quality: 30), "quality 30", false),
+            (.jpegLSNearLossless(near: 1), .jpegLSNearLossless(near: 12), "NEAR 12", false),
+            (.jpeg2000(ratio: 4), .jpeg2000(ratio: 25), "target ratio 25:1", false),
+            (.jpegXL(distance: 0.5), .jpegXL(distance: 6), "distance 6.0", false),
+        ]
+        for (gentle, strong, told, eightBits) in pairs {
+            var ratios: [Double] = []
+            var errors: [Int64] = []
+            for target in [gentle, strong] {
+                let file = try eightBits ? image(rows: 64, columns: 64, allocated: 8, stored: 8) : image(rows: 64, columns: 64)
+                let dataSet = try XCTUnwrap(file.dataset)
+                let (before, _) = try storedValues(dataSet)
+                let result = try DICOMCompression.compress(dataSet, from: TransferSyntax.explicitVRLittleEndian, to: target,
+                                                           newSOPInstanceUID: "2.25.14")
+                ratios.append(result.ratio)
+                XCTAssertEqual(Double(dataSet.string(forTag: "LossyImageCompressionRatio") ?? "") ?? 0, result.ratio, accuracy: 0.01, target.name)
+                XCTAssertTrue(dataSet.string(forTag: "DerivationDescription")?.contains(target.name) == true, target.name)
+                let (after, _) = try storedValues(try reread(dataSet))
+                errors.append(zip(before.joined(), after.joined()).map { abs($0 - $1) }.max() ?? 0)
+                if case .jpegLSNearLossless(let near) = target { XCTAssertLessThanOrEqual(errors.last ?? 0, Int64(near), target.name) }
+            }
+            XCTAssertTrue(strong.name.hasSuffix(told), strong.name)
+            XCTAssertGreaterThan(ratios[1], ratios[0], "\(strong.name) compresses more than \(gentle.name)")
+            XCTAssertGreaterThanOrEqual(errors[1], errors[0], "\(strong.name) loses more than \(gentle.name)")
+        }
+    }
 }

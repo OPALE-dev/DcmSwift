@@ -62,10 +62,11 @@ public enum DICOMCompression {
         /// 1.2.840.10008.1.2.4.51, at an IJG quality from 1 to 100.
         case jpegExtended(quality: Int)
         /// JPEG-LS Near-Lossless, 1.2.840.10008.1.2.4.81, with the largest
-        /// error allowed on a sample (1 or more).
+        /// error allowed on a sample: from 1 to 255, and at most half the
+        /// largest value of the Bits Stored (ITU-T T.87 C.2.1).
         case jpegLSNearLossless(near: Int)
         /// JPEG 2000, irreversible, 1.2.840.10008.1.2.4.91, aiming at a
-        /// compression ratio such as 10 for 10:1.
+        /// compression ratio of more than 1, such as 10 for 10:1.
         case jpeg2000(ratio: Double)
         /// HTJ2K, irreversible, 1.2.840.10008.1.2.4.203, with its base
         /// quantization step; needs ``DICOMCapabilities/isHTJ2KEnabled``.
@@ -254,6 +255,9 @@ public enum DICOMCompression {
         case .jpeg2000Lossless, .htj2kLossless, .htj2kLosslessRPCL:
             return nil
         case .jpegXLLossless, .jpegXL:
+            if case .jpegXL(let distance) = target, !(0.01...25).contains(distance) {
+                return "JPEG XL distance \(distance) is not from 0.01 to 25"
+            }
             if description.isSigned { return "The JPEG XL encoder writes unsigned samples only" }
             if palette { return "\(name) does not encode PALETTE COLOR" }
             if color, photometric != .rgb { return "\(name) encodes RGB color, not \(photometric.rawValue)" }
@@ -278,11 +282,14 @@ public enum DICOMCompression {
             // JPEG-LS codes the bits of a sample as an unsigned value: where a signed value changes sign, the
             // near-lossless reconstruction is not within NEAR of it.
             if description.isSigned { return "JPEG-LS Near-Lossless does not keep signed samples within NEAR" }
-            guard near >= 1, near <= 255 else { return "NEAR \(near) is not from 1 to 255" }
-            return (2...16).contains(bits) ? nil : "\(name) encodes 2 to 16 bits stored, not \(bits)"
+            guard (2...16).contains(bits) else { return "\(name) encodes 2 to 16 bits stored, not \(bits)" }
+            // T.87 C.2.1: NEAR is at most min(255, MAXVAL / 2).
+            let largest = min(255, ((1 << bits) - 1) / 2)
+            guard near >= 1, near <= largest else { return "NEAR \(near) is not from 1 to \(largest) for \(bits) bits stored" }
+            return nil
         case .jpeg2000(let ratio):
             if palette { return "Irreversible JPEG 2000 does not encode PALETTE COLOR (PS3.5 8.2.4)" }
-            return ratio > 1 ? nil : "A compression ratio is more than 1"
+            return ratio > 1 && ratio.isFinite ? nil : "A compression ratio is more than 1"
         case .htj2k(let step):
             if palette { return "Irreversible HTJ2K does not encode PALETTE COLOR (PS3.5 8.2.14)" }
             return step > 0 && step.isFinite ? nil : "Quantization step \(step)"
