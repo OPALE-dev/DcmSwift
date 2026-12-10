@@ -280,6 +280,8 @@ final class DcmSwiftCompressionTests: XCTestCase {
         XCTAssertNotNil(DICOMCompression.refusal(.jpegBaseline(quality: 90), for: mono16), "16 bits stored")
         XCTAssertNotNil(DICOMCompression.refusal(.jpegExtended(quality: 90), for: mono16), "16 bits stored")
         XCTAssertNotNil(DICOMCompression.refusal(.jpegXLLossless, for: signed))
+        XCTAssertNotNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 2), for: signed), "the error would not stay within NEAR")
+        XCTAssertNil(DICOMCompression.refusal(.jpegLSLossless, for: signed))
         XCTAssertNotNil(DICOMCompression.refusal(.jpeg2000(ratio: 10), for: palette))
         XCTAssertNotNil(DICOMCompression.refusal(.jpegLSNearLossless(near: 2), for: palette))
         XCTAssertNil(DICOMCompression.refusal(.jpegLSLossless, for: palette))

@@ -275,6 +275,9 @@ public enum DICOMCompression {
             if palette || (color && photometric != .rgb) {
                 return "JPEG-LS Near-Lossless encodes MONOCHROME1, MONOCHROME2 and RGB (PS3.5 8.2.3)"
             }
+            // JPEG-LS codes the bits of a sample as an unsigned value: where a signed value changes sign, the
+            // near-lossless reconstruction is not within NEAR of it.
+            if description.isSigned { return "JPEG-LS Near-Lossless does not keep signed samples within NEAR" }
             guard near >= 1, near <= 255 else { return "NEAR \(near) is not from 1 to 255" }
             return (2...16).contains(bits) ? nil : "\(name) encodes 2 to 16 bits stored, not \(bits)"
         case .jpeg2000(let ratio):
