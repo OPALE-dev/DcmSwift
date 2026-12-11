@@ -4,6 +4,227 @@ All notable changes to DcmSwift are listed here, newest first. This file is
 generated from the commit history with [git-cliff](https://git-cliff.org); do
 not edit it by hand.
 
+## [2.2.0] - 2026-12-11
+
+### Added
+
+- Write the trace of a modification into the instance
+- Compress a data set into an encapsulated Transfer Syntax
+- The level at which instances share an Information Entity
+- Terms for one Value or under a condition, attributes of Sequence Items
+- The Information Entity of each module and attribute of an IOD
+- The Pixel Data is checked against the attributes that describe it
+- Reading resumes at the next plausible element after an unreadable one
+- A File-set is written from Part 10 files, a deviant directory outlined
+- The findings of a DICOMDIR are templates, each orphan record its own
+- A Grayscale Softcopy Presentation State is made, valid and read back
+- The titles of CID 7010 for a Key Object Selection, its frames and its IOD tested
+- Add the diffusion b-value of an image with vendor fallbacks
+- Add processing, peak measures and maps of MR spectra
+- Add Body Part Examined terms of the spine, knee, jaws and abdomen-pelvis to matching
+- Add saving of many archive entries in one call
+- Add removal of many archive entries in one call
+- Decode MPEG-2 video in software
+- Add a reader of Deformable Spatial Registration
+- Add a reader of the Real World Value Mapping macro and object
+- Add readers of Spatial Fiducials, Surface Segmentation and Tractography Results
+- Add a private dictionary and decoders of the Siemens CSA header and GE protocol block
+- The notification connection of a UPS-RS subscriber
+- A measurement group measured in the patient, its coordinates in 3D
+- The requestor keeps the presentation contexts rejected, with their reason
+- A mask of voxels grown, shrunk, filled, reduced to its largest part, smoothed
+- The voxels of a volume whose value lies in an interval
+- The color and the common properties of a segment made
+- The coordinates of a measurement group on an image, in a Measurement Report
+- An RT Structure Set made from masks of its source images
+- A shape between two planes, the voxels reached from a seed
+- The RT Dose grid as a volume
+- A color palette of the caller's own tables
+- Spatial Registration, two Frames of Reference related by its matrices
+- Planes of any orientation through a volume, turned about a point
+- The Functional Groups of a frame and where each is written
+- The volume of a segment or an ROI, and the values under it
+- The frames of a Parametric Map as a volume
+- The values of a volume on any plane, and the SUV of a PET image
+- Thick sections of a volume by maximum, minimum or mean
+- Grayscale Softcopy Presentation States, read
+- The Overlay Planes of an image, read bit by bit
+- The dose of a whole image plane, sampled at once
+- The annotations of a waveform, on their channels and in time
+- The bytes of two files aligned element by element
+- The dose of an RT Dose at a point of the patient
+- CIELab colors, as stored and in sRGB
+- Clean the identifying values out of text, and claim a Clean option only when it cleaned
+- Add overrides of the de-identification, attribute by attribute
+- Add checks of an Encapsulated Document
+- Add DICOMDicomizedImage: Secondary Capture and VL Photographic images from outside DICOM
+- Add DICOMColorPipeline: the color stages of a frame, and its channels alone
+- Add DICOMGrayscalePipeline: the grayscale stages of a frame, and the Presentation LUT
+- Add DICOMDecompression, and decompress on C-STORE when the receiver refuses a compressed syntax
+- Add DICOMQueryKey: query keys as paths with values, and the identifier they make
+- The area of a contour, and the volume, planes, and bounds of an ROI
+- Messages as templates and arguments, for translation
+- Trace the HTTP exchanges of DICOMweb clients and servers
+- Compare two data sets attribute by attribute
+- A DICOMweb client with its own TLS configuration
+- A remote node with its own TLS configuration
+- The TLS session of a connection in its PDU trace
+- The shape of a pixel, for showing an image in its proportions
+- Geometry of a volume section without its values
+- Volumes of regular stacks and their orthogonal sections
+- Patient position of pixels and reference lines
+- Well-known color palettes, inversion after the VOI
+- Lay out the fields of a PDU's bytes
+- Presentation contexts of a C-GET
+- Index a file where it is, remove an instance
+- Choose the uncompressed syntaxes of C-STORE proposals
+- Name DIMSE statuses by service
+- Make UIDs derived from a UUID
+- Add, remove and move elements and Items
+- Trace each PDU sent and received
+- Read a file tolerantly with large values left in the file
+- Check the encoding of a file as read
+- Read a data set with an imposed Transfer Syntax
+- Expose the Fragments of each encapsulated frame
+- Add typed DA, TM, DT and AS Values
+- Print the readable part of malformed files
+- Read malformed files as far as possible
+- Let acceptors decide on the requestor's address
+- Disable the HTJ2K codec unless the application enables it
+- Expose bounded reads of payload bytes
+- Public retrieve item that owns its temporary file
+
+### Fixed
+
+- Give no list of values when PS3.3 gives none for the case
+- Check a deflated data set apart from its File Meta Information
+- The frames of a video are in its stream, not in its Fragments
+- Build on Linux without simd, type-check a test expression in time
+- Refuse a lossy rate out of its encoder's bounds
+- JPEG-LS Near-Lossless refuses signed samples
+- A sort item is written without Selector Attribute VR
+- A SNOMED RT code matches under SNM3 and 99SDM, as under SRT
+- SNOMED RT codes under SNM3 and 99SDM, as under SRT
+- Read a file through a symbolic link up to its own size
+- Gaps that alternate by rounding are a regular stack
+- An ROI beside the grid holds none of its voxels
+- One reader of a connection when a traced request is answered before its payload is read
+- Name the tag and the VRs of a VR or VM mismatch readably
+- Ignore the other keys of a C-MOVE or C-GET identifier
+- A lone * in Modalities in Study matches every study
+- Index deviant files as far as they can be read
+- Match Modalities in Study in the C-FIND service too
+- Match Modalities in Study against the series of a study
+- Parse a string set on a binary-number VR in the type of the VR
+- Link the SDK SQLite when building for iOS
+- Bound the OpenJPEG encoder packet inclusion table
+- Refuse images over the limits or without a decoder with 406
+- Bound the OpenJPEG tile-part index written by read_sod
+- Keep the OpenJPEG 5/3 vertical pass inside its buffer
+- Update the vendored Brotli to 1.2.1
+- Bound decoded and rendered image sizes before allocating
+- Preserve affected SOP identifiers on commitment events
+- Expose raw storage commitment events to normalized handlers
+
+### Changed
+
+- Read the view a code's meaning and View Position agree on against its value
+- Expect the PS3.16 units in the Parametric Map cross-check
+- Code the SUVbw and Bq/ml units of Parametric Maps as PS3.16 does
+- Read RT Ion Plans, brachytherapy plans and beams treatment records
+- Report the details and problems of Digital Signatures
+- Make FRACTIONAL and LABELMAP Segmentations and Parametric Maps
+- Accept conditional Enumerated Values and shared module attributes
+- Name TRANSVERSE among the initial view directions of a reformatting
+- Check Defined Terms, Context Groups and attributes outside the IOD
+- Read more PS3.3 conditions, Defined Terms and Context Groups
+- Give the codes of a jaw as anatomic region and as dental arch
+- Read SNOMED RT codes, per-frame View Position and tomosynthesis CAD geometry
+- Resolve the palette and the tiles of a hanging protocol display
+- Align a cine and a waveform by their cardiac trigger
+- Invert the Presentation LUT of an XA/XRF state of a MONOCHROME1 image
+- Keep the mask subtraction of an angiography in an XA/XRF presentation state
+- Time the frames of a DYNAMIC NM image and read the R-R window of a gated one
+- Quantify a SPECT: time slots of gated images, separate mappings and SUVbw
+- Order H.264 pictures of every picture order count type and index entry points
+- Report video deviations as values and check profile and level
+- Read the palette of a Color Palette Storage instance
+- Apply the Supplemental and Enhanced Palette Color LUTs of grayscale images
+- Make a Stereometric Relationship from its pairs
+- Read the stereo pairs of a Stereometric Relationship
+- Read MR Spectroscopy spectra, their axes and their voxels
+- Read ophthalmic frame locations, thickness maps and wide field projections
+- Read Microscopy Bulk Simple Annotations and place them on their slide
+- Read the tiles and pyramid levels of whole slide microscopy images
+- Make an image reference of a presentation state public to build
+- Read, blend and write the Advanced Blending Presentation State
+- Accept the Planar MPR Volumetric Presentation State Storage classes
+- Read and write Volumetric Presentation States
+- Accept empty image boxes in a Structured Display
+- Do not take a Structured Display for a presentation state
+- Read and write the Basic Structured Display IOD
+- Keep paths in the patient in a Measurement Report and find an arch across any axis
+- Read the Synchronization module and place frames and waveform samples on one clock
+- Read the findings of a Mammography CAD report with their place on the images
+- Read the view and the positioner angles of each frame of a breast image
+- Set an orthonormal frame on an axis and cut planes across and along it
+- Read the teeth of dental images
+- Read the counts, activity and acquisition time of NM images
+- Decompose the frames of NM images by their vectors
+- Cut a volume along a curve: panoramic and cross-sections
+- Read the video stream of an MPEG-2, H.264 or HEVC Pixel Data
+- Read the Mask module and subtract the masks of a cine
+- Read the view of a mammogram and the intent of a projection image
+- Let a Hanging Protocol match be made by the application
+- Match Hanging Protocols against studies and images
+- Read the Patient Orientation and the laterality of an image or a frame
+- Read and write Hanging Protocols
+- Read the display shutters an image carries, frame by frame
+- Read the dimensions of a multi-frame image and its frames by phase
+- Make RT Structure Sets and Segmentations on frames of multi-frame images
+- Carry an RT dose grid into another Frame of Reference
+- Read the values of Tractography Results track by track and point by point
+- Invert a Deformable Spatial Registration point by point
+- Read private Sequences of defined length, double surface points and track colors
+- Read the palette, the ICC Profile and the blended sets of presentation states
+- Read the GE private Transfer Syntax and a File Meta Information in Implicit VR
+- List the identifiers of a collection with a metadata value, without decoding
+- Index a file off the archive's actor, or from a data set already read
+- Narrow C-FIND candidates by the usual query keys; metadata found in SQL
+- Find documents by UID through the index; WAL and normal sync
+- Read the dose grid once for its maximum
+- Make new instance UIDs with UID.derived
+- Rewrite DcmIzer on DICOMDicomizedImage
+- Read the structure of a compressed frame without decoding it
+- Give the size of a pixel in millimeters and its source
+- Give the whole cells of native Pixel Data, unused bits included
+- Order the slices of a series along the normal of their plane
+- Find the pixel of a byte of native Pixel Data
+- Locate the bytes of each pixel in native Pixel Data
+- Set the HTJ2K default in one place
+
+### Documentation
+
+- Document every parameter, so that DocC builds with warnings as errors
+- Trace the sort item of a Hanging Protocol
+- Document the items of the context proposals
+- Link the tolerant initializer by its full signature
+- State which libraries the HTJ2K switch keeps out of reach
+- Document that HTJ2K is disabled by default
+- Redirect the site root to the documentation
+
+### Tests
+
+- A bound for the bulk deletion that fits the iOS Simulator of the CI
+- Run the DCMTK file-set check only where a process can be launched
+- URLSession from FoundationNetworking on Linux, the RT check without its unversioned file
+- One more arithmetic expression typed for the runner's type checker
+- Build the tests on Linux and iOS 13, type-check them in time on runners
+- The File-set written holds the records dcmmkdir makes of the same files
+- Test another presentation state class with a volumetric one
+- Add a short fuzzing campaign of the vendored OpenJPEG
+- Cover the disabled HTJ2K capability
+
 ## [2.1.1] - 2026-11-19
 
 ### Changed
