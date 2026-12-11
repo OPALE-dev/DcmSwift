@@ -68,6 +68,79 @@ final class DcmSwiftRegionTests: XCTestCase {
         XCTAssertTrue(DICOMShapeInterpolation.masks(between: small, and: left, columns: 10, rows: 10, count: 1).isEmpty)
     }
 
+    /// The voxels of an ellipsoid on a grid, and its contours on the slice, the row and the column through its center.
+    private func ellipsoid(_ grid: (columns: Int, rows: Int, depth: Int), center: (Double, Double, Double), radii: (Double, Double, Double))
+        -> (voxels: [Bool], contours: [DICOMShapeInterpolation.Contour]) {
+        func inside(_ column: Int, _ row: Int, _ slice: Int) -> Bool {
+            let x = (Double(column) - center.0) / radii.0, y = (Double(row) - center.1) / radii.1, z = (Double(slice) - center.2) / radii.2
+            return x * x + y * y + z * z <= 1
+        }
+        var voxels: [Bool] = []
+        for slice in 0..<grid.depth { for row in 0..<grid.rows { for column in 0..<grid.columns { voxels.append(inside(column, row, slice)) } } }
+        let (column, row, slice) = (Int(center.0), Int(center.1), Int(center.2))
+        return (voxels, [
+            .init(axis: .slice, index: slice, mask: mask(grid.columns, grid.rows) { inside($0, $1, slice) }),
+            .init(axis: .row, index: row, mask: mask(grid.columns, grid.depth) { inside($0, row, $1) }),
+            .init(axis: .column, index: column, mask: mask(grid.rows, grid.depth) { inside(column, $0, $1) }),
+        ])
+    }
+
+    func testAVolumeFromContoursInItsThreeDirections() throws {
+        // A sphere sketched by its contour on the slice, the row and the column through its center; its radius, as
+        // a drawn one, is not a whole number of voxels.
+        let sphere = ellipsoid((40, 40, 40), center: (20, 20, 20), radii: (11.6, 11.6, 11.6))
+        let made = try XCTUnwrap(DICOMShapeInterpolation.volume(from: sphere.contours, columns: 40, rows: 40, depth: 40))
+        let expected = sphere.voxels.filter { $0 }.count
+        XCTAssertEqual(Double(made.count), Double(expected), accuracy: Double(expected) * 0.05)
+        // Most of its voxels are those of the sphere.
+        let shared = zip(made.voxels, sphere.voxels).filter { $0 && $1 }.count
+        XCTAssertGreaterThan(2 * Double(shared) / Double(made.count + expected), 0.97)
+        // The planes drawn are kept exactly.
+        func plane(_ voxels: [Bool], _ contour: DICOMShapeInterpolation.Contour, _ grid: (Int, Int, Int)) -> [Bool] {
+            let size = DICOMShapeInterpolation.size(across: contour.axis, columns: grid.0, rows: grid.1, depth: grid.2)
+            return (0..<size.width * size.height).map { pixel in
+                let a = pixel % size.width, b = pixel / size.width
+                let (column, row, slice) = switch contour.axis {
+                case .slice: (a, b, contour.index)
+                case .row: (a, contour.index, b)
+                case .column: (contour.index, a, b)
+                }
+                return voxels[(slice * grid.1 + row) * grid.0 + column]
+            }
+        }
+        for contour in sphere.contours { XCTAssertEqual(plane(made.voxels, contour, (40, 40, 40)), contour.mask) }
+
+        // An ellipsoid stretched unevenly along the three axes of a grid that is not a cube.
+        let long = ellipsoid((40, 36, 20), center: (20, 18, 10), radii: (14.3, 9.4, 6.6))
+        let stretched = try XCTUnwrap(DICOMShapeInterpolation.volume(from: long.contours, columns: 40, rows: 36, depth: 20))
+        let longCount = long.voxels.filter { $0 }.count
+        XCTAssertEqual(Double(stretched.count), Double(longCount), accuracy: Double(longCount) * 0.08)
+        for contour in long.contours { XCTAssertEqual(plane(stretched.voxels, contour, (40, 36, 20)), contour.mask) }
+
+        // Slices drawn alone: the interpolation between each two of them, nothing beyond them.
+        let small = mask(12, 10) { (4...6).contains($0) && (3...5).contains($1) }, large = mask(12, 10) { (1...9).contains($0) && (1...8).contains($1) }
+        let axial = try XCTUnwrap(DICOMShapeInterpolation.volume(from: [.init(axis: .slice, index: 2, mask: small), .init(axis: .slice, index: 6, mask: large)],
+                                                               columns: 12, rows: 10, depth: 9))
+        let between = DICOMShapeInterpolation.masks(between: small, and: large, columns: 12, rows: 10, count: 3)
+        let slices = (0..<9).map { Array(axial.voxels[$0 * 120..<($0 + 1) * 120]) }
+        let empty = [Bool](repeating: false, count: 120)
+        XCTAssertEqual(slices, [empty, empty, small] + between + [large, empty, empty])
+
+        // A plane drawn twice is the later; another size, outside the grid or empty, left out; where two planes
+        // drawn disagree, the later prevails.
+        let row = DICOMShapeInterpolation.Contour(axis: .row, index: 4, mask: mask(12, 9) { _, _ in true })
+        let crossed = try XCTUnwrap(DICOMShapeInterpolation.volume(from: [
+            .init(axis: .slice, index: 2, mask: large), .init(axis: .slice, index: 2, mask: small),
+            .init(axis: .slice, index: 3, mask: [true]), .init(axis: .slice, index: 9, mask: small),
+            .init(axis: .column, index: 1, mask: mask(10, 9) { _, _ in false }), row,
+        ], columns: 12, rows: 10, depth: 9))
+        XCTAssertTrue(crossed.voxels[(2 * 10 + 4) * 12 + 0])
+        XCTAssertFalse(crossed.voxels[(2 * 10 + 3) * 12 + 1])
+        let nothing = try XCTUnwrap(DICOMShapeInterpolation.volume(from: [], columns: 3, rows: 3, depth: 3))
+        XCTAssertEqual(nothing.count, 0)
+        XCTAssertNil(DICOMShapeInterpolation.volume(from: [], columns: 0, rows: 3, depth: 3))
+    }
+
     func testVoxelsReachedFromASeed() throws {
         // 8 × 8 × 4 voxels worth 0, a box of 3 × 2 × 2 worth 100 and, apart from it, a voxel worth 100.
         let first = try XCTUnwrap(DICOMImageGeometry(plane: XCTUnwrap(DICOMImagePlane(position: [0, 0, 0], orientation: [1, 0, 0, 0, 1, 0])),
