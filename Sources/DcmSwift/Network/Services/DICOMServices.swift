@@ -156,6 +156,14 @@ public protocol DICOMRetrieveService: DICOMQueryRetrieveCapability {
         _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
     ) async throws -> [DICOMRetrieveItem]
 
+    /// The instances matching `identifier`, read as the sub-operations send
+    /// them, and their number, which the Pending responses count down
+    /// (PS3.4 C.4.2.3, C.4.3.3). The default implementation reads them all
+    /// with ``retrieve(_:informationModel:context:)``.
+    func retrieveItems(
+        _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
+    ) async throws -> DICOMRetrieveItems
+
     /// Stored transfer syntaxes that may be proposed to a C-MOVE destination.
     /// The service must be able to return these representations after negotiation.
     func transferSyntaxes(for item: DICOMRetrieveItem, context: DICOMServiceContext) async throws -> [String]
@@ -169,8 +177,43 @@ public protocol DICOMRetrieveService: DICOMQueryRetrieveCapability {
 }
 
 public extension DICOMRetrieveService {
+    func retrieveItems(
+        _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
+    ) async throws -> DICOMRetrieveItems {
+        DICOMRetrieveItems(try await retrieve(identifier, informationModel: informationModel, context: context))
+    }
+
     func transferSyntaxes(for item: DICOMRetrieveItem, context: DICOMServiceContext) async throws -> [String] { [item.transferSyntaxUID] }
     func representation(for item: DICOMRetrieveItem, acceptedTransferSyntaxes: [String], context: DICOMServiceContext) async throws -> DICOMRetrieveItem { item }
+}
+
+/// The instances of a C-MOVE or C-GET, as a service reads them, and their
+/// number.
+public struct DICOMRetrieveItems: Sendable {
+    /// How many instances the sequence yields: the Number of Remaining
+    /// Sub-operations of the first Pending response.
+    public let count: Int
+    /// The instances, read when the sub-operations ask for them. An error
+    /// counts the instances not yielded as failed sub-operations.
+    public let items: AsyncThrowingStream<DICOMRetrieveItem, Error>
+
+    /// - Parameters:
+    ///   - count: How many instances `items` yields.
+    ///   - items: The instances, read on demand.
+    public init(count: Int, items: AsyncThrowingStream<DICOMRetrieveItem, Error>) {
+        self.count = count
+        self.items = items
+    }
+
+    /// Instances already read.
+    /// - Parameter items: The instances, in the order to send them.
+    public init(_ items: [DICOMRetrieveItem]) {
+        self.count = items.count
+        self.items = AsyncThrowingStream { continuation in
+            for item in items { continuation.yield(item) }
+            continuation.finish()
+        }
+    }
 }
 
 /// Sub-operation counts of C-MOVE and C-GET (PS3.7 9.1.3, 9.1.4).

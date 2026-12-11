@@ -614,6 +614,23 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
     public func retrieve(
         _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
     ) async throws -> [DICOMRetrieveItem] {
+        var items: [DICOMRetrieveItem] = []
+        for try await item in try await retrieveItems(identifier, informationModel: informationModel, context: context).items {
+            items.append(item)
+        }
+        return items
+    }
+
+    /// Instances read from the store by this many at a time while a
+    /// C-MOVE or C-GET sends them.
+    static let retrievalChunk = 16
+
+    /// The matching instances, read from the store as the sub-operations
+    /// send them, ``retrievalChunk`` at a time: the first one leaves before
+    /// the last one is read.
+    public func retrieveItems(
+        _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
+    ) async throws -> DICOMRetrieveItems {
         let level = try DICOMArchiveQueryRetrieve.validate(identifier, model: informationModel, options: context.queryRetrieveOptions, retrieve: true)
         let archive = try await self.archive.queryRetrieveView(identifier)
         let composite = [DICOMSOPClass.compositeInstanceRootGet, DICOMSOPClass.compositeInstanceRootMove,
@@ -644,15 +661,55 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
                 studies: objects.filter { $0.idType != .patientNumber },
                 patient: patients.first ?? .patient(id: "unknown", name: "unknown"), source: auditSource))
         }
-        var items: [DICOMRetrieveItem] = []
-        for var item in try await archive.items(records) {
-            if informationModel == DICOMSOPClass.compositeInstanceRetrieveWithoutBulkDataGet {
-                item = try DICOMArchiveQueryRetrieve.withoutBulkData(item)
-            }
-            if level == "FRAME" { item = try DICOMFrameExtraction.extract(item, identifier: identifier) }
-            items.append(item)
+        let withoutBulkData = informationModel == DICOMSOPClass.compositeInstanceRetrieveWithoutBulkDataGet
+        if level == "FRAME" {
+            // Frames of one instance, extracted before the sub-operation.
+            return DICOMRetrieveItems(try await archive.items(records).map {
+                try DICOMFrameExtraction.extract(withoutBulkData ? try DICOMArchiveQueryRetrieve.withoutBulkData($0) : $0,
+                                                 identifier: identifier)
+            })
         }
-        return items
+        let chunks = stride(from: 0, to: records.count, by: Self.retrievalChunk).map {
+            Array(records[$0..<min($0 + Self.retrievalChunk, records.count)])
+        }
+        let cursor = Cursor()
+        // Pulled: a chunk is read when the sub-operations reach it.
+        return DICOMRetrieveItems(count: records.count, items: AsyncThrowingStream<DICOMRetrieveItem, Error> {
+            if let item = cursor.pop() { return item }
+            guard let chunk = cursor.next(chunks.count) else { return nil }
+            cursor.push(try await archive.items(chunks[chunk]).map {
+                withoutBulkData ? try DICOMArchiveQueryRetrieve.withoutBulkData($0) : $0
+            })
+            return cursor.pop()
+        })
+    }
+
+    /// The position of a retrieval among its chunks, and the instances of
+    /// the chunk read last; the stream that pulls them uses it serially.
+    private final class Cursor: @unchecked Sendable {
+        private let lock = NSLock()
+        private var position = 0
+        private var buffer: [DICOMRetrieveItem] = []
+
+        func push(_ items: [DICOMRetrieveItem]) {
+            lock.lock()
+            defer { lock.unlock() }
+            buffer = items.reversed()
+        }
+
+        func pop() -> DICOMRetrieveItem? {
+            lock.lock()
+            defer { lock.unlock() }
+            return buffer.popLast()
+        }
+
+        func next(_ count: Int) -> Int? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard position < count else { return nil }
+            position += 1
+            return position - 1
+        }
     }
 
     public func destination(for aeTitle: String) async -> DICOMRemoteNode? {

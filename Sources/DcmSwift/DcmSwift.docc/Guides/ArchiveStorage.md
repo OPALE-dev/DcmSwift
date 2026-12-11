@@ -128,6 +128,12 @@ read. QIDO-RS asks the service only for the page `offset` and `limit` select,
 through `search(_:level:query:range:context:)` of ``DICOMwebSearchService``,
 and ``DICOMArchive/find(_:range:)`` makes the responses of that page alone.
 
+C-MOVE and C-GET send their instances as they are read:
+`retrieveItems(_:informationModel:context:)` of ``DICOMRetrieveService``
+gives their number, which the Pending responses count down, and a sequence
+the archive reads from its store 16 at a time. A service that implements only
+`retrieve(_:informationModel:context:)` has its array sent the same way.
+
 ### Conformance
 
 The `DcmSwiftArchiveConformance` library checks an index without any test

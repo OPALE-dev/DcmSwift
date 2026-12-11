@@ -541,8 +541,11 @@ conformance without that evidence.
   read apart, and only for studies and series by an index that summarizes them
   (patients are counted from their instances). No index keeps tables of
   patients, studies, or series.
-- C-MOVE and C-GET read the File Meta Information of every instance to send
-  before their first sub-operation: `DICOMRetrieveService` returns an array.
+- C-MOVE reads its first 32 instances before it opens its first association,
+  to propose their presentation contexts; an instance read later whose
+  contexts that association lacks waits for the associations opened after the
+  others are sent, so the instances do not always leave in the order the
+  service yields them.
 - Modality Worklist: the extended negotiation of fuzzy person-name
   matching and timezone query adjustment is not accepted (names already
   match without regard to case and accents), and Timezone Offset From UTC

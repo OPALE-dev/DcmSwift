@@ -313,6 +313,112 @@ final class DcmSwiftArchiveTests: XCTestCase {
         XCTAssertEqual(instances, 130)
         XCTAssertEqual(associations, 2)
     }
+
+    /// A store that counts the instances read from it.
+    final class CountingStore: DICOMInstanceStore, @unchecked Sendable {
+        let base: DICOMFileInstanceStore
+        private let lock = NSLock()
+        private var count = 0
+        init(_ base: DICOMFileInstanceStore) { self.base = base }
+        var reads: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+        private func add(_ number: Int) {
+            lock.lock()
+            count += number
+            lock.unlock()
+        }
+        func write(_ instance: DICOMReceivedInstance) async throws -> String { try await base.write(instance) }
+        func item(at location: String) async throws -> DICOMRetrieveItem {
+            add(1)
+            return try await base.item(at: location)
+        }
+        func exists(_ location: String) async -> Bool { await base.exists(location) }
+        func remove(_ location: String) async throws { try await base.remove(location) }
+    }
+
+    /// Records how many instances the archive had read when the first one arrived.
+    actor FirstArrival: DICOMStorageService {
+        let store: CountingStore
+        var readsAtFirst: Int?
+        var instances = 0
+        init(_ store: CountingStore) { self.store = store }
+        func store(_ instance: DICOMReceivedInstance, context: DICOMServiceContext) async throws -> DICOMStatus {
+            if readsAtFirst == nil { readsAtFirst = store.reads }
+            instances += 1
+            return .success
+        }
+        func result() -> (Int?, Int) { (readsAtFirst, instances) }
+    }
+
+    /// C-MOVE and C-GET send the first instance before the archive has read the last (#501).
+    func testRetrieveSendsInstancesAsTheyAreRead() async throws {
+        let total = 200
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-stream-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CountingStore(DICOMFileInstanceStore(directory: directory))
+        let archive = DICOMArchive(index: DICOMMemoryArchiveIndex(), store: store)
+        let sopClass = DICOMSOPClass.storage[0]
+        for index in 0..<total {
+            let item = try DICOMRetrieveItem(dataSet: try W.dataSet([
+                "00080016": ("UI", [sopClass]), "00080018": ("UI", ["1.2.826.0.1.3680043.2.1125.501.\(index)"]),
+                "0020000D": ("UI", ["1.2.826.0.1.3680043.2.1125.501"]), "00100020": ("LO", ["P501"]),
+            ]))
+            try await archive.store(DICOMReceivedInstance(
+                sopClassUID: item.sopClassUID, sopInstanceUID: item.sopInstanceUID, transferSyntaxUID: item.transferSyntaxUID,
+                payload: item.payload, moveOriginatorAETitle: nil, moveOriginatorMessageID: nil, sourceAETitle: ""))
+        }
+        func start(_ server: DICOMServer) async throws -> (Task<Void, Error>, Int) {
+            let ready = AsyncStream<Int>.makeStream()
+            let task = Task { try await server.run { ready.continuation.yield($0) } }
+            var iterator = ready.stream.makeAsyncIterator()
+            guard let port = await iterator.next() else { throw DICOMNetworkError.connectionClosed }
+            return (task, port)
+        }
+        let moved = FirstArrival(store)
+        let (destinationTask, destinationPort) = try await start(DICOMServer(
+            configuration: DICOMServerConfiguration(aeTitle: "DEST", host: "127.0.0.1", port: 0), storage: moved))
+        defer { destinationTask.cancel() }
+        let services = DICOMArchiveServices(
+            archive: archive, destinations: ["DEST": DICOMRemoteNode(aeTitle: "DEST", host: "127.0.0.1", port: destinationPort)])
+        let (archiveTask, port) = try await start(DICOMServer(
+            configuration: DICOMServerConfiguration(aeTitle: "PACS", host: "127.0.0.1", port: 0), query: services,
+            retrieve: services))
+        defer { archiveTask.cancel() }
+        let identifier = DataSet()
+        _ = identifier.set(value: "STUDY", forTagName: "QueryRetrieveLevel")
+        _ = identifier.set(value: "1.2.826.0.1.3680043.2.1125.501", forTagName: "StudyInstanceUID")
+        let remote = DICOMRemoteNode(aeTitle: "PACS", host: "127.0.0.1", port: port)
+        let client = try DICOMClient(configuration: DICOMClientConfiguration(aeTitle: "SCU"))
+
+        let move = try await client.withAssociation(
+            to: remote, presentationContexts: .proposals(abstractSyntaxes: [DICOMSOPClass.studyRootMove])
+        ) { try await $0.move(identifier, destination: "DEST") }
+        XCTAssertEqual(move.status, .success)
+        XCTAssertEqual(move.progress.completed, total)
+        let (movedFirst, movedCount) = await moved.result()
+        XCTAssertEqual(movedCount, total)
+        XCTAssertLessThan(try XCTUnwrap(movedFirst), total, "C-MOVE: the first instance left before the last was read")
+        XCTAssertEqual(store.reads, total, "each instance read once")
+
+        let before = store.reads
+        let got = FirstArrival(store)
+        let get = try await client.withAssociation(to: remote, presentationContexts: [
+            .init(id: 1, abstractSyntax: DICOMSOPClass.studyRootGet, transferSyntaxes: [TransferSyntax.explicitVRLittleEndian]),
+            .init(id: 3, abstractSyntax: sopClass, transferSyntaxes: [TransferSyntax.explicitVRLittleEndian]),
+        ], roleSelections: [.init(sopClassUID: sopClass, scuRole: false, scpRole: true)], storage: got) {
+            try await $0.get(identifier)
+        }
+        XCTAssertEqual(get.status, .success)
+        XCTAssertEqual(get.progress.completed, total)
+        let (gotFirst, gotCount) = await got.result()
+        XCTAssertEqual(gotCount, total)
+        XCTAssertLessThan(try XCTUnwrap(gotFirst) - before, total, "C-GET: the first instance left before the last was read")
+    }
 }
 
 /// Retrieval reads several instances at a time and keeps their order.
