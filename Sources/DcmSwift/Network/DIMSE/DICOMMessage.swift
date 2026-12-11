@@ -66,6 +66,15 @@ public final class DICOMDataSetPayload: @unchecked Sendable {
         return url
     }
 
+    /// The file of a payload that is the whole file: a data set spilled to disk
+    /// as received, without File Meta Information.
+    var rawDataSetFile: URL? {
+        guard case .file(let url, 0, _) = storage,
+              let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber,
+              size.intValue == length else { return nil }
+        return url
+    }
+
     /// All bytes in memory.
     public func data() throws -> Data {
         switch storage {

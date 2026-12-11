@@ -6,6 +6,10 @@ import Foundation
 /// bytes are kept by a `DICOMInstanceStore`. It backs the storage, query,
 /// retrieval, and Storage Commitment services of `DcmServer`, over DIMSE and
 /// DICOMweb.
+///
+/// The archive holds no state of its own beside its index and its store, both
+/// safe to call concurrently: its methods run where their caller runs, so that
+/// the associations and requests it serves do not wait for each other.
 public actor DICOMArchive {
     public struct Record: Sendable {
         /// The location of the instance in the store.
@@ -48,7 +52,7 @@ public actor DICOMArchive {
 
     /// Indexes the Part 10 files of a `DICOMFileInstanceStore`; returns the
     /// number of instances indexed.
-    public func scan() async throws -> Int {
+    public nonisolated func scan() async throws -> Int {
         guard let files = store as? DICOMFileInstanceStore else { return 0 }
         var count = 0
         for url in files.files() {
@@ -121,10 +125,13 @@ public actor DICOMArchive {
                       transferSyntaxUID: document.metadata["transferSyntaxUID"] ?? "", attributes: attributes)
     }
 
-    /// Writes a received instance and indexes it; returns its record.
+    /// Writes a received instance and indexes it; returns its record. Its data
+    /// set is read where the caller runs, without its bulk data: the data set
+    /// the receiver already decoded (STOW-RS), else the attributes before Pixel
+    /// Data, large values left unread.
     @discardableResult
-    public func store(_ instance: DICOMReceivedInstance) async throws -> Record {
-        let dataSet = try instance.dataSet()
+    public nonisolated func store(_ instance: DICOMReceivedInstance) async throws -> Record {
+        let dataSet = try Self.indexedDataSet(of: instance)
         let location = try await store.write(instance)
         let header = DICOMPart10Header(
             sopClassUID: instance.sopClassUID, sopInstanceUID: instance.sopInstanceUID,
@@ -132,6 +139,26 @@ public actor DICOMArchive {
         let record = Self.record(location: location, header: header, dataSet: dataSet)
         try await index.save(Self.document(record), in: .instances)
         return record
+    }
+
+    /// The data set of a received instance as its index entry needs it.
+    static func indexedDataSet(of instance: DICOMReceivedInstance) throws -> DataSet {
+        if let decoded = instance.decodedDataSet { return decoded }
+        let uid = instance.transferSyntaxUID
+        guard !TransferSyntax.deflatesDataSet(uid), let syntax = TransferSyntax(uid),
+              let file = instance.payload.part10File(transferSyntax: uid).map({ (url: $0, raw: false) })
+                ?? instance.payload.rawDataSetFile.map({ (url: $0, raw: true) }) else {
+            // In memory: the bytes are already read.
+            return try instance.dataSet()
+        }
+        // From the file: values of 64 KiB and more left in it, reading stopped at Pixel Data.
+        let stream = DicomInputStream(url: file.url)
+        if file.raw { stream.imposedTransferSyntax = syntax }
+        stream.bulkDataLoadingPolicy = .lazy(minimumLength: 64 * 1024)
+        guard let dataSet = try stream.readDataset(withoutPixelData: true, enforceVR: false) else {
+            throw DICOMCommandError("cannot parse the data set")
+        }
+        return dataSet
     }
 
     /// Indexes a Part 10 file where it is, without copying it: an
@@ -168,7 +195,7 @@ public actor DICOMArchive {
     /// Removes an instance from the index and, unless `keepingFile`, its
     /// bytes from the store; returns whether it was indexed.
     @discardableResult
-    public func remove(_ sopInstanceUID: String, keepingFile: Bool = false) async throws -> Bool {
+    public nonisolated func remove(_ sopInstanceUID: String, keepingFile: Bool = false) async throws -> Bool {
         guard let record = try await record(sopInstanceUID) else { return false }
         let removed = try await index.delete(sopInstanceUID, from: .instances)
         if !keepingFile, await store.exists(record.location) { try await store.remove(record.location) }
@@ -183,7 +210,7 @@ public actor DICOMArchive {
     ///   - sopInstanceUIDs: The SOP Instance UIDs, those not indexed ignored.
     ///   - keepingFiles: Whether the bytes stay in the store.
     @discardableResult
-    public func remove(_ sopInstanceUIDs: [String], keepingFiles: Bool = false) async throws -> Int {
+    public nonisolated func remove(_ sopInstanceUIDs: [String], keepingFiles: Bool = false) async throws -> Int {
         guard !keepingFiles else { return try await index.delete(sopInstanceUIDs, from: .instances) }
         var removed = 0
         for uid in sopInstanceUIDs where try await remove(uid) { removed += 1 }
@@ -191,27 +218,31 @@ public actor DICOMArchive {
     }
 
     /// The record of an instance.
-    public func record(_ sopInstanceUID: String) async throws -> Record? {
+    public nonisolated func record(_ sopInstanceUID: String) async throws -> Record? {
         try await index.document(sopInstanceUID, in: .instances).map(Self.record)
     }
 
     /// The instance of a record, to send.
-    public func item(_ record: Record) async throws -> DICOMRetrieveItem {
+    public nonisolated func item(_ record: Record) async throws -> DICOMRetrieveItem {
         try await store.item(at: record.location)
     }
+
+    /// Entities whose C-FIND responses are made together, their counts read
+    /// from the index in one request.
+    static let responseBatch = 64
 
     /// Instances read at the same time by `items(_:)`: a store may verify each one (checksum,
     /// index lookups) before it is sent.
     public static let retrieveConcurrency = 8
 
     /// The instances of `records`, in their order, read by the store together.
-    public func items(_ records: [Record]) async throws -> [DICOMRetrieveItem] {
+    public nonisolated func items(_ records: [Record]) async throws -> [DICOMRetrieveItem] {
         try await store.items(at: records.map(\.location))
     }
 
     /// The groups of records at `level` matching `identifier`, each the
     /// records of one patient, study, series, or instance, in a stable order.
-    public func match(_ identifier: DataSet, level: String) async throws -> [[Record]] {
+    public nonisolated func match(_ identifier: DataSet, level: String) async throws -> [[Record]] {
         guard let depth = Self.levels.firstIndex(where: { $0.level == level }) else {
             throw DICOMCommandError("unknown Query/Retrieve Level \(level)")
         }
@@ -243,34 +274,96 @@ public actor DICOMArchive {
         return order.map { groups[$0]! }
     }
 
-    /// The matches of a C-FIND identifier, with its return keys filled.
+    /// The matches of a query grouped by entity, before their responses are
+    /// made: the counts of the entities of a page are read when the page is
+    /// answered, not those of every entity found.
+    struct Matches: Sendable {
+        var level: String
+        /// The records of each entity, those that match first, by location.
+        var groups: [[Record]]
+        /// The summaries the index computed, by the value of the entities'
+        /// unique key; nil when it does not compute them: they come from
+        /// `groups` then, which hold every instance of their entities.
+        var summaries: [String: DICOMArchiveEntitySummary]?
+    }
+
+    /// The tag of the unique key of the entities of `level` the index may
+    /// summarize: studies and series.
+    static func summaryTag(_ level: String) -> String? {
+        ["STUDY": "0020000D", "SERIES": "0020000E"][level]
+    }
+
+    /// Whether the index summarizes the entities of `level`.
+    nonisolated func summarizes(_ level: String) async throws -> Bool {
+        guard let tag = Self.summaryTag(level) else { return false }
+        return try await index.summaries(in: .instances, groupedBy: tag, values: []) != nil
+    }
+
+    /// Reads from the index the summaries of the entities of `range` it has not read yet.
+    nonisolated func summarize(_ matches: inout Matches, _ range: Range<Int>) async throws {
+        guard var summaries = matches.summaries, let tag = Self.summaryTag(matches.level),
+              let unique = Self.levels.first(where: { $0.level == matches.level })?.unique else { return }
+        let missing = Set(matches.groups[range].compactMap { $0.first?.attributes[unique] }.filter { summaries[$0] == nil })
+        guard !missing.isEmpty else { return }
+        for (value, summary) in try await index.summaries(in: .instances, groupedBy: tag, values: missing) ?? [:] {
+            summaries[value] = summary
+        }
+        matches.summaries = summaries
+    }
+
+    /// The summary of an entity: the index's, else counted on its records.
+    static func summary(of group: [Record], in matches: Matches) -> DICOMArchiveEntitySummary {
+        if let summaries = matches.summaries, let unique = levels.first(where: { $0.level == matches.level })?.unique,
+           let value = group.first?.attributes[unique], let summary = summaries[value] {
+            return summary
+        }
+        return DICOMArchiveEntitySummary(records: group)
+    }
+
     /// The studies one of whose series has one of the Modalities in Study
     /// asked (PS3.4 C.6.2.1.2.1), each value matched with its wildcards
     /// (C.2.2.2.4); other levels, an empty key and a lone `*` (universal
     /// matching) keep them all.
-    static func matchingModalities(_ groups: [[Record]], _ identifier: DataSet, level: String) -> [[Record]] {
-        guard level == "STUDY", let values = identifier.textValues(forTag: "ModalitiesInStudy")?.filter({ !$0.isEmpty }),
-              !values.isEmpty, !values.contains("*") else { return groups }
-        return groups.filter { group in
-            group.contains { record in
-                (record.attributes["Modality"] ?? "").components(separatedBy: "\\").contains { modality in
-                    values.contains { DICOMQueryMatching.matches(modality, key: $0, keyword: "Modality") }
-                }
+    nonisolated func matchModalities(_ matches: inout Matches, _ identifier: DataSet) async throws {
+        guard matches.level == "STUDY", let values = identifier.textValues(forTag: "ModalitiesInStudy")?.filter({ !$0.isEmpty }),
+              !values.isEmpty, !values.contains("*") else { return }
+        try await summarize(&matches, 0..<matches.groups.count)
+        let found = matches
+        matches.groups = found.groups.filter { group in
+            Self.summary(of: group, in: found).modalities.contains { modality in
+                values.contains { DICOMQueryMatching.matches(modality, key: $0, keyword: "Modality") }
             }
         }
     }
 
-    public func find(_ identifier: DataSet) async throws -> [DataSet] {
+    /// The matches of a C-FIND identifier, with its return keys filled.
+    public nonisolated func find(_ identifier: DataSet) async throws -> [DataSet] {
+        try await find(identifier, range: 0..<Int.max).matches
+    }
+
+    /// One page of the matches of a C-FIND identifier, with its return keys
+    /// filled, and the number of matches in all: only the entities of the
+    /// page are counted (PS3.18 8.3.4.4, `offset` and `limit` of QIDO-RS).
+    /// - Parameters:
+    ///   - identifier: The identifier, its Query/Retrieve Level included.
+    ///   - range: The positions of the matches to answer, in their stable order.
+    /// - Returns: The matches of `range`, and the number of matches.
+    public nonisolated func find(_ identifier: DataSet, range: Range<Int>) async throws -> (matches: [DataSet], total: Int) {
         let level = identifier.string(forTag: "QueryRetrieveLevel") ?? ""
-        let groups = Self.matchingModalities(try await match(identifier, level: level), identifier, level: level)
+        let groups = try await match(identifier, level: level)
+        var matches = Matches(level: level, groups: groups, summaries: try await summarizes(level) ? [:] : nil)
+        try await matchModalities(&matches, identifier)
+        let page = range.clamped(to: 0..<matches.groups.count)
+        try await summarize(&matches, page)
         let requested = identifier.allElements.map(\.name)
-        return groups.map { group in
+        let responses = matches.groups[page].map { group in
+            let summary = Self.summary(of: group, in: matches)
             // Indexed values are UTF-8: declare it first, or a non-ASCII
             // value cannot be encoded in the default repertoire.
             let match = DataSet()
             _ = match.set(value: "ISO_IR 192", forTagName: "SpecificCharacterSet")
             for keyword in requested where keyword != "SpecificCharacterSet" {
-                if let value = Self.value(of: keyword, in: group, level: level) {
+                if let value = Self.value(of: keyword, in: group, level: level, summary: summary) {
                     _ = match.set(value: value, forTagName: keyword)
                 } else if let element = identifier.element(forTagName: keyword), element.vr != .SQ {
                     // Unsupported keys are returned empty.
@@ -279,26 +372,38 @@ public actor DICOMArchive {
             }
             return match
         }
+        return (responses, matches.groups.count)
     }
 
-    /// A return key: an indexed attribute or a count of the group.
-    static func value(of keyword: String, in group: [Record], level: String) -> String? {
+    /// A return key: an indexed attribute or a count of the entity.
+    static func value(of keyword: String, in group: [Record], level: String, summary: DICOMArchiveEntitySummary) -> String? {
         switch keyword {
         case "QueryRetrieveLevel": return level
         case "SpecificCharacterSet": return nil
         case "NumberOfStudyRelatedInstances", "NumberOfSeriesRelatedInstances", "NumberOfPatientRelatedInstances":
-            return String(group.count)
+            return String(summary.instances)
         case "NumberOfStudyRelatedSeries", "NumberOfPatientRelatedSeries":
-            return String(Set(group.compactMap { $0.attributes["SeriesInstanceUID"] }).count)
+            return String(summary.series)
         case "NumberOfPatientRelatedStudies":
-            return String(Set(group.compactMap { $0.attributes["StudyInstanceUID"] }).count)
+            return String(summary.studies)
         case "ModalitiesInStudy":
-            return Array(Set(group.compactMap { $0.attributes["Modality"] })).sorted().joined(separator: "\\")
+            return summary.modalities.joined(separator: "\\")
         case "SOPClassesInStudy":
-            return Array(Set(group.map(\.sopClassUID))).sorted().joined(separator: "\\")
+            return summary.sopClasses.joined(separator: "\\")
         default:
             return group.first?.attributes[keyword]
         }
+    }
+}
+
+extension DICOMArchiveEntitySummary {
+    /// The summary of the records of an entity, as an index computes it.
+    init(records: [DICOMArchive.Record]) {
+        func values(_ keyword: String) -> Set<String> {
+            Set(records.flatMap { ($0.attributes[keyword] ?? "").components(separatedBy: "\\") }.filter { !$0.isEmpty })
+        }
+        self.init(instances: records.count, series: values("SeriesInstanceUID").count, studies: values("StudyInstanceUID").count,
+                  modalities: values("Modality").sorted(), sopClasses: Set(records.map(\.sopClassUID).filter { !$0.isEmpty }).sorted())
     }
 }
 
@@ -399,7 +504,7 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
     ) async throws -> AsyncThrowingStream<DataSet, Error> {
         let level = try DICOMArchiveQueryRetrieve.validate(identifier, model: informationModel, options: context.queryRetrieveOptions, retrieve: false)
         let archive = try await self.archive.queryRetrieveView(identifier)
-        let matches = try await archive.extendedFind(identifier, level: level, options: context.queryRetrieveOptions)
+        let found = try await archive.extendedFound(identifier, level: level, options: context.queryRetrieveOptions)
         if let audit {
             let syntax = context.presentationContext.transferSyntax
             await audit.record(.query(
@@ -407,9 +512,27 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
                 query: (try? DICOMDataSetCoding.encode(identifier, transferSyntax: syntax)) ?? Data(),
                 transferSyntaxUID: syntax, source: auditSource))
         }
+        // The responses are made as they are sent, a batch at a time: the
+        // first one leaves before the counts of the last entity are read.
+        nonisolated(unsafe) let keys = identifier
         return AsyncThrowingStream { continuation in
-            for match in matches { continuation.yield(match) }
-            continuation.finish()
+            let task = Task {
+                var matches = found
+                var start = 0
+                do {
+                    while start < matches.groups.count, !Task.isCancelled {
+                        let end = min(start + DICOMArchive.responseBatch, matches.groups.count)
+                        for response in try await archive.extendedResponses(&matches, keys, range: start..<end) {
+                            continuation.yield(response)
+                        }
+                        start = end
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
@@ -488,7 +611,15 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
     public func search(
         _ identifier: DataSet, level: DICOMwebSearchLevel, query: DICOMwebSearchQuery, context: DICOMwebRequestContext
     ) async throws -> [DataSet] {
-        let matches = try await archive.find(identifier)
+        try await search(identifier, level: level, query: query, range: 0..<Int.max, context: context).matches
+    }
+
+    /// One page of the matches: only the entities of the page are counted.
+    public func search(
+        _ identifier: DataSet, level: DICOMwebSearchLevel, query: DICOMwebSearchQuery, range: Range<Int>,
+        context: DICOMwebRequestContext
+    ) async throws -> DICOMwebSearchPage {
+        let found = try await archive.find(identifier, range: range)
         if let audit {
             // QIDO-RS searches the Study Root information model.
             await audit.record(.query(
@@ -497,7 +628,7 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
                 query: (try? DICOMDataSetCoding.encode(identifier, transferSyntax: TransferSyntax.explicitVRLittleEndian)) ?? Data(),
                 transferSyntaxUID: TransferSyntax.explicitVRLittleEndian, source: auditSource))
         }
-        return matches
+        return DICOMwebSearchPage(matches: found.matches, total: found.total)
     }
 
     public func instances(

@@ -207,6 +207,60 @@ final class DcmSwiftArchiveTests: XCTestCase {
         XCTAssertEqual(wire.string(forTag: "PatientName"), "Élise^Müller")
     }
 
+    /// A received instance is indexed from its attributes, its Pixel Data left unread, whether
+    /// its data set is in memory, spilled to a file as received, or a Part 10 file.
+    func testStoreIndexesTheAttributesWithoutThePixels() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = DICOMArchive(directory: directory.appendingPathComponent("archive"))
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("archive"), withIntermediateDirectories: true)
+        func dataSet(_ number: Int) throws -> DataSet {
+            let dataSet = try W.dataSet([
+                "00080016": ("UI", [DICOMSOPClass.storage[0]]), "00080018": ("UI", ["1.2.826.0.1.3680043.2.1125.7.\(number)"]),
+                "0020000D": ("UI", ["1.2.826.0.1.3680043.2.1125.7"]), "00100020": ("LO", ["P7"]), "00100010": ("PN", ["Élise^Müller"]),
+                "00080060": ("CS", ["CT"]), "00080050": ("SH", ["A7"]),
+            ])
+            _ = dataSet.set(value: Data(repeating: 7, count: 256 * 1024), forTagName: "PixelData")
+            dataSet.element(forTagName: "PixelData")?.vr = .OW
+            return dataSet
+        }
+        let syntax = TransferSyntax.explicitVRLittleEndian
+        // In memory.
+        let memory = try DICOMRetrieveItem(dataSet: try dataSet(1), transferSyntaxUID: syntax)
+        // Spilled to a file as received: the data set alone, from the start of the file.
+        let spilled = directory.appendingPathComponent("spilled.dimse")
+        let bytes = try DICOMDataSetCoding.encode(try dataSet(2), transferSyntax: syntax)
+        try bytes.write(to: spilled)
+        let raw = DICOMDataSetPayload(file: spilled, length: bytes.count)
+        XCTAssertEqual(raw.rawDataSetFile, spilled)
+        // A Part 10 file.
+        let file = directory.appendingPathComponent("part10.dcm")
+        try dataSet(3).writePart10(to: file)
+        let part10 = try DICOMRetrieveItem(file: file)
+        XCTAssertNil(part10.payload.rawDataSetFile)
+        let payloads: [(String, DICOMDataSetPayload)] = [
+            ("1.2.826.0.1.3680043.2.1125.7.1", memory.payload), ("1.2.826.0.1.3680043.2.1125.7.2", raw),
+            ("1.2.826.0.1.3680043.2.1125.7.3", part10.payload),
+        ]
+        for (uid, payload) in payloads {
+            let instance = DICOMReceivedInstance(
+                sopClassUID: DICOMSOPClass.storage[0], sopInstanceUID: uid, transferSyntaxUID: syntax, payload: payload,
+                moveOriginatorAETitle: nil, moveOriginatorMessageID: nil, sourceAETitle: "")
+            let read = try DICOMArchive.indexedDataSet(of: instance)
+            if payload !== memory.payload { XCTAssertNil(read.element(forTagName: "PixelData")?.data, "\(uid): no pixels read") }
+            let record = try await archive.store(instance)
+            XCTAssertEqual(record.attributes["PatientName"], "Élise^Müller", uid)
+            XCTAssertEqual(record.attributes["Modality"], "CT", uid)
+            XCTAssertEqual(record.attributes["AccessionNumber"], "A7", uid)
+            XCTAssertEqual(record.attributes["SOPInstanceUID"], uid)
+            // The stored file is the instance, pixels included.
+            let stored = try XCTUnwrap(DicomFile(forPath: record.location)?.dataset)
+            XCTAssertEqual(stored.element(forTagName: "PixelData")?.length, 256 * 1024)
+        }
+    }
+
     func testMoveSplitsMoreThan128PresentationContexts() async throws {
         let sopClasses = Array(DICOMSOPClass.allStorage.prefix(130))
         let items = try sopClasses.enumerated().map { index, sopClass -> DICOMRetrieveItem in
