@@ -675,7 +675,7 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
     static let retrievalChunk = 16
 
     /// The matching instances, read from the store as the sub-operations
-    /// send them, ``retrievalChunk`` at a time: the first one leaves before
+    /// send them, 16 at a time: the first one leaves before
     /// the last one is read.
     public func retrieveItems(
         _ identifier: DataSet, informationModel: String, context: DICOMServiceContext
