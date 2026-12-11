@@ -30,6 +30,48 @@ public protocol DICOMwebSearchService: Sendable {
     func search(
         _ identifier: DataSet, level: DICOMwebSearchLevel, query: DICOMwebSearchQuery, context: DICOMwebRequestContext
     ) async throws -> [DataSet]
+
+    /// The matches of `range`, in the stable order of `search(_:level:query:context:)`, and the
+    /// number of matches in all: the origin server asks for the page `offset` and `limit` select
+    /// (PS3.18 8.3.4.4), and a service that answers it alone does not make the responses of the
+    /// other matches. The default calls `search(_:level:query:context:)` and keeps the page.
+    /// - Parameters:
+    ///   - identifier: The C-FIND identifier, as for `search(_:level:query:context:)`.
+    ///   - level: The level searched.
+    ///   - query: The Query Parameters of the request.
+    ///   - range: The positions of the matches to return.
+    ///   - context: The request.
+    func search(
+        _ identifier: DataSet, level: DICOMwebSearchLevel, query: DICOMwebSearchQuery, range: Range<Int>,
+        context: DICOMwebRequestContext
+    ) async throws -> DICOMwebSearchPage
+}
+
+/// A page of the matches of a Search Transaction.
+public struct DICOMwebSearchPage: @unchecked Sendable {
+    /// The matches of the page.
+    public var matches: [DataSet]
+    /// The number of matches in all.
+    public var total: Int
+
+    /// A page.
+    /// - Parameters:
+    ///   - matches: The matches of the page.
+    ///   - total: The number of matches in all.
+    public init(matches: [DataSet], total: Int) {
+        self.matches = matches
+        self.total = total
+    }
+}
+
+extension DICOMwebSearchService {
+    public func search(
+        _ identifier: DataSet, level: DICOMwebSearchLevel, query: DICOMwebSearchQuery, range: Range<Int>,
+        context: DICOMwebRequestContext
+    ) async throws -> DICOMwebSearchPage {
+        let matches = try await search(identifier, level: level, query: query, context: context)
+        return DICOMwebSearchPage(matches: Array(matches[range.clamped(to: 0..<matches.count)]), total: matches.count)
+    }
 }
 
 /// Answers the Retrieve Transaction (WADO-RS, PS3.18 10.4).

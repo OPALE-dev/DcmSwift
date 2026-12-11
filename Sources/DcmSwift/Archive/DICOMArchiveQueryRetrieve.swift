@@ -131,7 +131,16 @@ enum DICOMArchiveQueryRetrieve {
 extension DICOMArchive {
     /// DIMSE matching with negotiated behavior. Group first so relational
     /// predicates select complete response entities and counts, not fragments.
-    func extendedMatches(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [[Record]] {
+    nonisolated func extendedMatches(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [[Record]] {
+        try await extendedEntities(identifier, level: level, options: options, complete: true)
+    }
+
+    /// The entities matching `identifier`, by their key, each with its
+    /// matching instances first, by location. With `complete`, every instance
+    /// of each entity, as retrieval and counts need; otherwise only those that
+    /// match, which give the return keys.
+    nonisolated func extendedEntities(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions,
+                                      complete: Bool) async throws -> [[Record]] {
         let depth = Self.levels.firstIndex(where: { $0.level == level })!
         let keys = options.contains(.relational) ? Self.indexedKeys : Self.levels[...depth].flatMap(\.keys)
         let allowed = Set(keys.compactMap { Self.tags[$0] } + ["00080052", "00080201"])
@@ -143,6 +152,28 @@ extension DICOMArchive {
         let candidateQuery = DICOMQuery(identifier: object, matcher: matcher)
         let candidates = try await index.documents(in: .instances, matching: candidateQuery)
         let unique = Self.levels[depth].unique
+        func key(_ record: Record) -> String {
+            (record.attributes[unique] ?? "") + (level == "PATIENT" ? "\u{0}" + (record.attributes["IssuerOfPatientID"] ?? "") : "")
+        }
+        func ordered(_ groups: [String: [DICOMArchiveDocument]]) -> [[Record]] {
+            groups.keys.sorted().compactMap { key in
+                let group = groups[key]!
+                guard group.contains(where: { matcher.match(object, against: $0.attributes) != nil }) else { return nil }
+                let sorted = group.sorted { ($0.metadata["location"] ?? "") < ($1.metadata["location"] ?? "") }
+                let matching = sorted.filter { matcher.match(object, against: $0.attributes) != nil }
+                let other = sorted.filter { matcher.match(object, against: $0.attributes) == nil }
+                return (matching + other).map(Self.record)
+            }
+        }
+        guard complete else {
+            // The matching instances alone: the return keys are those of the
+            // first one, the counts come from the index.
+            var groups: [String: [DICOMArchiveDocument]] = [:]
+            for document in candidates where matcher.match(object, against: document.attributes) != nil {
+                groups[key(Self.record(document)), default: []].append(document)
+            }
+            return ordered(groups)
+        }
         let ids = Set(candidates.filter { matcher.match(object, against: $0.attributes) != nil }
             .compactMap { Self.record($0).attributes[unique] })
         if ids.isEmpty { return [] }
@@ -156,26 +187,32 @@ extension DICOMArchive {
         }
         var groups: [String: [DICOMArchiveDocument]] = [:]
         for document in documents {
-            let record = Self.record(document)
-            let identity = Self.levels[depth].unique
-            let key = (record.attributes[identity] ?? "") + (level == "PATIENT" ? "\u{0}" + (record.attributes["IssuerOfPatientID"] ?? "") : "")
-            groups[key, default: []].append(document)
+            groups[key(Self.record(document)), default: []].append(document)
         }
-        return groups.keys.sorted().compactMap { key in
-            let group = groups[key]!
-            guard group.contains(where: { matcher.match(object, against: $0.attributes) != nil }) else { return nil }
-            let sorted = group.sorted { ($0.metadata["location"] ?? "") < ($1.metadata["location"] ?? "") }
-            let matching = sorted.filter { matcher.match(object, against: $0.attributes) != nil }
-            let other = sorted.filter { matcher.match(object, against: $0.attributes) == nil }
-            return (matching + other).map(Self.record)
-        }
+        return ordered(groups)
     }
 
-    func extendedFind(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [DataSet] {
-        let groups = Self.matchingModalities(try await extendedMatches(identifier, level: level, options: options),
-                                             identifier, level: level)
+    /// The entities matching a C-FIND identifier, before their responses
+    /// are made. Instances, studies and series need every instance of their
+    /// entity for their counts, unless the index summarizes them; an
+    /// instance is its own entity.
+    nonisolated func extendedFound(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> Matches {
+        let summarized = try await summarizes(level)
+        let groups = try await extendedEntities(identifier, level: level, options: options,
+                                                complete: !summarized && level != "IMAGE")
+        var matches = Matches(level: level, groups: groups, summaries: summarized ? [:] : nil)
+        try await matchModalities(&matches, identifier)
+        return matches
+    }
+
+    /// The responses of the entities of `range`, their summaries read first.
+    nonisolated func extendedResponses(_ matches: inout Matches, _ identifier: DataSet, range: Range<Int>) async throws -> [DataSet] {
+        let level = matches.level
+        let page = range.clamped(to: 0..<matches.groups.count)
+        try await summarize(&matches, page)
         let requested = Set(identifier.allElements.map(\.name) + [Self.levels.first(where: { $0.level == level })!.unique])
-        return groups.map { group in
+        return matches.groups[page].map { group in
+            let summary = Self.summary(of: group, in: matches)
             let response = DataSet()
             for key in requested {
                 if key == "SpecificCharacterSet" { continue }
@@ -183,7 +220,7 @@ extension DICOMArchive {
                     _ = response.set(value: identifier.string(forTag: key) ?? "", forTagName: key)
                     continue
                 }
-                if let value = Self.value(of: key, in: group, level: level) { _ = response.set(value: value, forTagName: key) }
+                if let value = Self.value(of: key, in: group, level: level, summary: summary) { _ = response.set(value: value, forTagName: key) }
                 else if let element = identifier.element(forTagName: key), element.vr != .SQ { _ = response.set(value: "", forTagName: key) }
             }
             if response.allElements.contains(where: { [.PN, .LO, .SH, .ST, .LT, .UT].contains($0.vr) }) {
@@ -191,10 +228,15 @@ extension DICOMArchive {
                 // Reset strings after setting the character set so non-ASCII
                 // return values are encoded as UTF-8, not default ASCII.
                 for key in requested {
-                    if let value = Self.value(of: key, in: group, level: level) { _ = response.set(value: value, forTagName: key) }
+                    if let value = Self.value(of: key, in: group, level: level, summary: summary) { _ = response.set(value: value, forTagName: key) }
                 }
             }
             return response
         }
+    }
+
+    nonisolated func extendedFind(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [DataSet] {
+        var matches = try await extendedFound(identifier, level: level, options: options)
+        return try await extendedResponses(&matches, identifier, range: 0..<matches.groups.count)
     }
 }

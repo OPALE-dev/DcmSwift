@@ -535,6 +535,20 @@ conformance without that evidence.
   planned as separate packages.
 - The memory and file indexes ignore query conditions and let the services
   filter every document of a collection.
+- Matching is done on instances: a query reads (and an index decodes) every
+  instance that may match, before its entities are grouped, even for the first
+  C-FIND response. A page of QIDO-RS reads the entities of the page alone only
+  for studies, series and instances, whose conditions are UIDs, from an index
+  that lists entities and whose instances each hold one value of those UIDs;
+  a condition on another attribute (a name, a date, a modality) and the
+  patient level read every candidate. Only the counts of the entities are read
+  apart, and only for studies and series by an index that summarizes them
+  (patients are counted from their instances).
+- C-MOVE reads its first 32 instances before it opens its first association,
+  to propose their presentation contexts; an instance read later whose
+  contexts that association lacks waits for the associations opened after the
+  others are sent, so the instances do not always leave in the order the
+  service yields them.
 - Modality Worklist: the extended negotiation of fuzzy person-name
   matching and timezone query adjustment is not accepted (names already
   match without regard to case and accents), and Timezone Offset From UTC
@@ -659,7 +673,11 @@ views and native/independently compressed FRAME extraction are implemented.
 no general overlay/curve-to-GSPS conversion, encrypted attribute conversion,
 ambiguous coordinate/by-reference SR expansion, unsupported video extraction,
 or invention of unrecoverable mandatory acquisition metadata. Conversion is
-atomic and currently rebuilds the complete catalogue view for each request.
+atomic and rebuilds the view for each request: of the patients a literal Patient ID
+or Study Instance UID of the identifier selects, else of the complete catalogue
+(Composite Instance Root requests, queries by other keys); an instance that
+references one of another patient is not rewritten when only its own patient is
+converted.
 Empty and Multiple Value Matching are declined. Patient information providers
 remain responsible for full PS3.16 template and clinical content qualification.
 No external archive or CI result is implied by local loopback evidence.

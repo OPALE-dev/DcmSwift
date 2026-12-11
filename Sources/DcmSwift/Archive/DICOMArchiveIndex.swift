@@ -23,6 +23,8 @@ public struct DICOMArchiveCollection: RawRepresentable, Hashable, Sendable, Cust
     public static let unifiedProcedureSteps = DICOMArchiveCollection(rawValue: "unifiedProcedureSteps")
     /// Per-AE and global subscriptions to UPS events (PS3.4 CC.2.3).
     public static let unifiedProcedureStepSubscriptions = DICOMArchiveCollection(rawValue: "unifiedProcedureStepSubscriptions")
+    /// The archive's own entries, such as the version of its index entries.
+    public static let archive = DICOMArchiveCollection(rawValue: "archive")
 
     public var description: String { rawValue }
 }
@@ -126,6 +128,99 @@ public protocol DICOMArchiveIndex: Sendable {
     /// collection; a database adapter answers from an index.
     func documents(in collection: DICOMArchiveCollection, metadata key: String,
                    oneOf values: Set<String>) async throws -> [DICOMArchiveDocument]
+
+    /// The summaries of the entities whose top-level attribute `tag` holds one of `values`, by
+    /// value: each counts the documents of `collection` that hold that value, and the values of
+    /// the other levels among them, as ``DICOMArchiveEntitySummary`` defines them. The services
+    /// answer the optional return keys of C-FIND and QIDO-RS (PS3.4 C.3.4) with it, without
+    /// reading every instance of the entities they find.
+    ///
+    /// The default returns nil: the index cannot compute them, and the services read the
+    /// documents. An index that computes them returns an empty dictionary for an empty `values`,
+    /// and leaves out the values no document holds.
+    /// - Parameters:
+    ///   - collection: The collection of the documents, usually `.instances`.
+    ///   - tag: The attribute that identifies an entity, as 8 upper-case hexadecimal digits: Study
+    ///     Instance UID (`0020000D`) or Series Instance UID (`0020000E`).
+    ///   - values: The values of `tag` of the entities to summarize.
+    func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
+                   values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]?
+
+    /// One page of the entities a UID identifies (studies, series, instances), and their number,
+    /// read at the level of the entity: QIDO-RS answers a page of a large archive without
+    /// reading every instance.
+    ///
+    /// The entities are the distinct values of `tag` among the documents whose UID attributes
+    /// hold one of the values `uids` gives for them (every document when `uids` is empty),
+    /// ordered by the smallest metadata `order` of those documents, then by value. The index
+    /// returns nil when it cannot answer exactly: the default, and any document of the collection
+    /// without exactly one value of `tag` or of a key of `uids`. The services read the documents
+    /// then.
+    /// - Parameters:
+    ///   - collection: The collection of the documents, usually `.instances`.
+    ///   - tag: The UID attribute of the entities, as 8 upper-case hexadecimal digits.
+    ///   - uids: The values a document's UID attributes must hold, by tag; any value of each list.
+    ///   - order: The metadata whose smallest value orders the entities, such as `location`.
+    ///   - range: The positions of the entities of the page.
+    func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
+                  orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage?
+}
+
+/// One page of the entities of an archive index, and how many there are in all.
+public struct DICOMArchiveEntityPage: Sendable, Equatable {
+    /// The values that identify the entities of the page, in their order.
+    public var values: [String]
+    /// The number of entities in all pages.
+    public var total: Int
+
+    /// - Parameters:
+    ///   - values: The values that identify the entities of the page, in their order.
+    ///   - total: The number of entities in all pages.
+    public init(values: [String], total: Int) {
+        self.values = values
+        self.total = total
+    }
+}
+
+/// What the instances of an entity of an archive (a study, a series) hold: the counts and the
+/// values of the optional return keys of PS3.4 C.3.4, such as Number of Study Related Instances
+/// or Modalities in Study. Only non-empty values count.
+public struct DICOMArchiveEntitySummary: Sendable, Equatable {
+    /// The number of instances (documents).
+    public var instances: Int
+    /// The number of distinct Series Instance UIDs (0020,000E).
+    public var series: Int
+    /// The number of distinct Study Instance UIDs (0020,000D).
+    public var studies: Int
+    /// The distinct values of Modality (0008,0060), sorted.
+    public var modalities: [String]
+    /// The distinct SOP Class UIDs (0008,0016), sorted.
+    public var sopClasses: [String]
+
+    /// A summary.
+    /// - Parameters:
+    ///   - instances: The number of instances.
+    ///   - series: The number of distinct Series Instance UIDs.
+    ///   - studies: The number of distinct Study Instance UIDs.
+    ///   - modalities: The distinct values of Modality, sorted.
+    ///   - sopClasses: The distinct SOP Class UIDs, sorted.
+    public init(instances: Int, series: Int, studies: Int, modalities: [String], sopClasses: [String]) {
+        self.instances = instances
+        self.series = series
+        self.studies = studies
+        self.modalities = modalities
+        self.sopClasses = sopClasses
+    }
+
+    /// The summary of index documents, from their top-level attributes.
+    /// - Parameter documents: The documents of one entity.
+    public init(documents: [DICOMArchiveDocument]) {
+        func values(_ tag: String) -> Set<String> {
+            Set(documents.flatMap { DICOMQueryMatcher.storedStrings($0.attributes[tag] as? [String: Any] ?? [:]) }.filter { !$0.isEmpty })
+        }
+        self.init(instances: documents.count, series: values("0020000E").count, studies: values("0020000D").count,
+                  modalities: values("00080060").sorted(), sopClasses: values("00080016").sorted())
+    }
 }
 
 extension DICOMArchiveIndex {
@@ -144,6 +239,16 @@ extension DICOMArchiveIndex {
                           oneOf values: Set<String>) async throws -> [DICOMArchiveDocument] {
         try await documents(in: collection, matching: DICOMQuery(conditions: []))
             .filter { $0.metadata[key].map(values.contains) ?? false }
+    }
+
+    public func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
+                          values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]? {
+        nil
+    }
+
+    public func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
+                         orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage? {
+        nil
     }
 }
 

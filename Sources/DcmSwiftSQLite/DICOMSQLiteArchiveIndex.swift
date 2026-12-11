@@ -45,6 +45,20 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_documents (collection TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, attributes BLOB NOT NULL, metadata BLOB NOT NULL, PRIMARY KEY (collection,id))")
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_uids (collection TEXT NOT NULL, id TEXT NOT NULL, tag TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (collection,id,tag,value), FOREIGN KEY (collection,id) REFERENCES archive_documents(collection,id) ON DELETE CASCADE)")
             try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_uids_find ON archive_uids(collection,tag,value,id)")
+            // The rank of the document of each UID (its location): the entities of a UID are listed
+            // and ordered at their level, a page at a time. An index written before gets it here.
+            if try !Self.columns(handle, "archive_uids").contains("rank") {
+                try Self.execute(handle, "BEGIN IMMEDIATE")
+                do {
+                    try Self.execute(handle, "ALTER TABLE archive_uids ADD COLUMN rank TEXT")
+                    try Self.execute(handle, "UPDATE archive_uids SET rank=(SELECT json_extract(CAST(d.metadata AS TEXT), '$.\(Self.rankedMetadata)') FROM archive_documents d WHERE d.collection=archive_uids.collection AND d.id=archive_uids.id)")
+                    try Self.execute(handle, "COMMIT")
+                } catch {
+                    try? Self.execute(handle, "ROLLBACK")
+                    throw error
+                }
+            }
+            try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_uids_entities ON archive_uids(collection,tag,value,rank)")
             // The values of the query keys: text as stored, names folded, dates as their first moment.
             try Self.execute(handle, "CREATE TABLE IF NOT EXISTS archive_values (collection TEXT NOT NULL, id TEXT NOT NULL, tag TEXT NOT NULL, value TEXT, moment INTEGER, FOREIGN KEY (collection,id) REFERENCES archive_documents(collection,id) ON DELETE CASCADE)")
             try Self.execute(handle, "CREATE INDEX IF NOT EXISTS archive_values_text ON archive_values(collection,tag,value,id)")
@@ -136,6 +150,20 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 
     private var db: OpaquePointer { connection.handle }
 
+    /// The names of the columns of a table.
+    private static func columns(_ db: OpaquePointer, _ table: String) throws -> Set<String> {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw SQLiteArchiveError(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(statement) }
+        var names: Set<String> = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let name = sqlite3_column_text(statement, 1) { names.insert(String(cString: name)) }
+        }
+        return names
+    }
+
     private static func execute(_ db: OpaquePointer, _ sql: String) throws {
         var message: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(db, sql, nil, nil, &message) == SQLITE_OK else {
@@ -214,7 +242,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         try bind(collection.rawValue, to: remove, at: 1)
         try bind(document.id, to: remove, at: 2)
         _ = try step(remove)
-        let insert = try prepare("INSERT INTO archive_uids(collection,id,tag,value) VALUES(?,?,?,?)")
+        let insert = try prepare("INSERT INTO archive_uids(collection,id,tag,value,rank) VALUES(?,?,?,?,?)")
         defer { sqlite3_finalize(insert) }
         for (tag, raw) in document.attributes.sorted(by: { $0.key < $1.key }) {
             guard let item = raw as? [String: Any], item["vr"] as? String == "UI",
@@ -226,6 +254,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
                 try bind(document.id, to: insert, at: 2)
                 try bind(tag, to: insert, at: 3)
                 try bind(value, to: insert, at: 4)
+                if let rank = document.metadata[Self.rankedMetadata] { try bind(rank, to: insert, at: 5) }
                 _ = try step(insert)
             }
         }
@@ -248,14 +277,15 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
-    public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) throws {
-        try save([document], in: collection)
+    public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws {
+        try await save([document], in: collection)
     }
 
     /// Saves the documents in one transaction: one commit for all of them,
     /// an application that indexes the instances of a busy server pays it once
-    /// for many.
-    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) throws {
+    /// for many. Asynchronous, as the requirement it implements: a synchronous
+    /// method would lose to the protocol's default in a call on this type.
+    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) async throws {
         guard !documents.isEmpty else { return }
         try indexValuesIfNeeded()
         let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
@@ -320,7 +350,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     /// Removes the documents in one transaction, by one statement per thousand identifiers: their
     /// UIDs and values go with them.
     @discardableResult
-    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) throws -> Int {
+    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) async throws -> Int {
         guard !ids.isEmpty else { return 0 }
         // The identifiers as one JSON array: no limit of bound variables, one statement prepared.
         let statement = try prepare("DELETE FROM archive_documents WHERE collection=? AND id IN (SELECT value FROM json_each(?))")
@@ -419,6 +449,106 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
+    /// The UIDs whose entities `summaries(in:groupedBy:values:)` counts: Study, Series and SOP
+    /// Instance UIDs, SOP Class UID.
+    public static let summarizedTags: Set<String> = ["0020000D", "0020000E", "00080018", "00080016"]
+
+    /// The summaries of the entities of a UID, counted in SQLite by the index of the UIDs
+    /// and of the values: no document is decoded. Modality comes from `archive_values`, the UIDs
+    /// from `archive_uids`; nil for a `tag` other than `summarizedTags`.
+    public func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
+                          values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]? {
+        guard Self.summarizedTags.contains(tag) else { return nil }
+        guard !values.isEmpty else { return [:] }
+        try indexValuesIfNeeded()
+        // The values as one JSON array: no limit of bound variables.
+        let list = String(decoding: try JSONSerialization.data(withJSONObject: values.sorted()), as: UTF8.self)
+        let entities = "FROM archive_uids g WHERE g.collection=?1 AND g.tag=?2 AND g.value IN (SELECT value FROM json_each(?3))"
+        func rows(_ sql: String, _ row: (OpaquePointer) -> Void) throws {
+            let statement = try prepare(sql)
+            defer { sqlite3_finalize(statement) }
+            try bind(collection.rawValue, to: statement, at: 1)
+            try bind(tag, to: statement, at: 2)
+            try bind(list, to: statement, at: 3)
+            while try step(statement) == SQLITE_ROW { row(statement) }
+        }
+        func text(_ statement: OpaquePointer, _ column: Int32) -> String {
+            sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+        }
+        var summaries: [String: DICOMArchiveEntitySummary] = [:]
+        try rows("SELECT g.value, count(DISTINCT g.id) " + entities + " GROUP BY g.value") { statement in
+            summaries[text(statement, 0)] = DICOMArchiveEntitySummary(
+                instances: Int(sqlite3_column_int64(statement, 1)), series: 0, studies: 0, modalities: [], sopClasses: [])
+        }
+        // The other UIDs of the documents of each entity, by the primary key of `archive_uids`.
+        try rows("SELECT g.value, o.tag, count(DISTINCT o.value) " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_uids o ON o.collection=g.collection AND o.id=g.id AND o.tag IN ('0020000D','0020000E') WHERE")
+            + " GROUP BY g.value, o.tag") { statement in
+            let count = Int(sqlite3_column_int64(statement, 2))
+            if text(statement, 1) == "0020000D" { summaries[text(statement, 0)]?.studies = count }
+            else { summaries[text(statement, 0)]?.series = count }
+        }
+        try rows("SELECT DISTINCT g.value, o.value " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_uids o ON o.collection=g.collection AND o.id=g.id AND o.tag='00080016' WHERE")
+            + " ORDER BY g.value, o.value") { statement in
+            summaries[text(statement, 0)]?.sopClasses.append(text(statement, 1))
+        }
+        // By document: the index of the values of a tag would read every Modality of the collection.
+        try rows("SELECT DISTINCT g.value, v.value " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_values v INDEXED BY archive_values_document ON v.collection=g.collection AND v.id=g.id AND v.tag='00080060' WHERE")
+            + " AND v.value IS NOT NULL AND v.value<>'' ORDER BY g.value, v.value") { statement in
+            summaries[text(statement, 0)]?.modalities.append(text(statement, 1))
+        }
+        return summaries
+    }
+
+    /// The metadata whose value ranks the documents of the UIDs: ``entities(in:identifiedBy:uids:orderedBy:range:)``
+    /// orders by it alone.
+    public static let rankedMetadata = "location"
+
+    /// A page of the entities of a UID, read from `archive_uids` and its rank, without decoding a
+    /// document; nil for an `order` other than ``rankedMetadata``, or when a document of the
+    /// collection has not exactly one value of `tag` or of a key of `uids`.
+    public func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
+                         orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage? {
+        guard order == Self.rankedMetadata else { return nil }
+        // One value each: an entity is then what grouping the documents by `tag` would give.
+        let check = try prepare("SELECT 1 FROM archive_documents d WHERE d.collection=?1 AND (SELECT count(*) FROM archive_uids u WHERE u.collection=?1 AND u.id=d.id AND u.tag=?2)<>1 LIMIT 1")
+        defer { sqlite3_finalize(check) }
+        for key in [tag] + uids.keys.sorted() {
+            sqlite3_reset(check)
+            sqlite3_clear_bindings(check)
+            try bind(collection.rawValue, to: check, at: 1)
+            try bind(key, to: check, at: 2)
+            if try step(check) == SQLITE_ROW { return nil }
+        }
+        var joins = "", texts: [String] = []
+        for (number, (key, values)) in uids.sorted(by: { $0.key < $1.key }).enumerated() {
+            joins += " JOIN archive_uids c\(number) ON c\(number).collection=e.collection AND c\(number).id=e.id AND c\(number).tag=? AND c\(number).value IN (SELECT value FROM json_each(?))"
+            texts += [key, String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self)]
+        }
+        texts += [collection.rawValue, tag]
+        let from = " FROM archive_uids e" + joins + " WHERE e.collection=? AND e.tag=?"
+        func statement(_ sql: String) throws -> OpaquePointer {
+            let statement = try prepare(sql)
+            for (offset, text) in texts.enumerated() { try bind(text, to: statement, at: Int32(offset + 1)) }
+            return statement
+        }
+        let counting = try statement("SELECT count(DISTINCT e.value)" + from)
+        defer { sqlite3_finalize(counting) }
+        let total = try step(counting) == SQLITE_ROW ? Int(sqlite3_column_int64(counting, 0)) : 0
+        let listing = try statement("SELECT e.value, min(e.rank) AS first" + from + " GROUP BY e.value ORDER BY first, e.value LIMIT ? OFFSET ?")
+        defer { sqlite3_finalize(listing) }
+        let start = min(range.lowerBound, total)
+        sqlite3_bind_int64(listing, Int32(texts.count + 1), range.upperBound >= total ? -1 : Int64(range.upperBound - start))
+        sqlite3_bind_int64(listing, Int32(texts.count + 2), Int64(start))
+        var values: [String] = []
+        while try step(listing) == SQLITE_ROW {
+            values.append(sqlite3_column_text(listing, 0).map { String(cString: $0) } ?? "")
+        }
+        return DICOMArchiveEntityPage(values: values, total: total)
+    }
+
     /// The identifiers of a collection with one value of their metadata, read without decoding
     /// the documents: an application compares them with its own records at launch.
     public func identifiers(in collection: DICOMArchiveCollection, metadata key: String) throws -> [String: String] {
@@ -436,7 +566,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     }
 
     public func documents(in collection: DICOMArchiveCollection, metadata key: String,
-                          oneOf values: Set<String>) throws -> [DICOMArchiveDocument] {
+                          oneOf values: Set<String>) async throws -> [DICOMArchiveDocument] {
         guard !values.isEmpty else { return [] }
         // Read in SQLite, without decoding the documents that do not match.
         let path = "$.\"" + key.replacingOccurrences(of: "\"", with: "\\\"") + "\""

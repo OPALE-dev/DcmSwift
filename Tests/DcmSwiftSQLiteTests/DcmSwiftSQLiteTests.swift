@@ -196,6 +196,56 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         XCTAssertEqual(missing["s3"], "")
     }
 
+    /// The entities of a UID are listed a page at a time, ordered by the first location of their
+    /// documents; an index written before the rank of the UIDs gets it when it opens; a document
+    /// without exactly one value of the UID leaves the listing to the services (#501).
+    func testListsEntitiesByPageAndRank() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("dcmswift-entities-\(UUID().uuidString).db").path
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+        func document(_ number: Int, study: String, series: String?) -> DICOMArchiveDocument {
+            var attributes: [String: Any] = ["0020000D": ["vr": "UI", "Value": [study]], "00080018": ["vr": "UI", "Value": ["2.25.9.\(number)"]]]
+            if let series { attributes["0020000E"] = ["vr": "UI", "Value": [series]] }
+            return DICOMArchiveDocument(id: "2.25.9.\(number)", attributes: attributes,
+                                        metadata: ["location": String(format: "/a/%03d", 100 - number)])
+        }
+        // Study 2.25.3 holds the smallest location (/a/090, number 10), then 2.25.2, then 2.25.1.
+        var documents: [DICOMArchiveDocument] = []
+        for number in 0..<10 { documents.append(document(number, study: "2.25.\(1 + number / 4)", series: "2.25.\(1 + number / 4).\(number % 2)")) }
+        documents.append(document(10, study: "2.25.3", series: "2.25.3.0"))
+        do {
+            let index = try DICOMSQLiteArchiveIndex(path: path)
+            try await index.save(documents, in: .instances)
+            let all = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<Int.max)
+            XCTAssertEqual(all, DICOMArchiveEntityPage(values: ["2.25.3", "2.25.2", "2.25.1"], total: 3))
+            let second = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 1..<2)
+            XCTAssertEqual(second, DICOMArchiveEntityPage(values: ["2.25.2"], total: 3))
+            let beyond = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 5..<9)
+            XCTAssertEqual(beyond, DICOMArchiveEntityPage(values: [], total: 3))
+            let series = try await index.entities(in: .instances, identifiedBy: "0020000E", uids: ["0020000D": ["2.25.1", "2.25.3"]],
+                                                  orderedBy: "location", range: 0..<Int.max)
+            XCTAssertEqual(series, DICOMArchiveEntityPage(values: ["2.25.3.0", "2.25.3.1", "2.25.1.1", "2.25.1.0"], total: 4))
+            let other = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "name", range: 0..<1)
+            XCTAssertNil(other, "ranked by location only")
+            // A document without a series: its series cannot be listed, its study can.
+            try await index.save(document(11, study: "2.25.4", series: nil), in: .instances)
+            let missing = try await index.entities(in: .instances, identifiedBy: "0020000E", uids: [:], orderedBy: "location", range: 0..<1)
+            XCTAssertNil(missing)
+            let studies = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<Int.max)
+            XCTAssertEqual(studies?.values, ["2.25.4", "2.25.3", "2.25.2", "2.25.1"])
+            _ = try await index.delete(["2.25.9.11"], from: .instances)
+        }
+        // An index written before the rank: it is read from the documents when it opens.
+        do {
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(path, &handle), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(handle, "DROP INDEX archive_uids_entities; ALTER TABLE archive_uids DROP COLUMN rank;", nil, nil, nil), SQLITE_OK)
+            sqlite3_close(handle)
+            let reopened = try DICOMSQLiteArchiveIndex(path: path)
+            let all = try await reopened.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<Int.max)
+            XCTAssertEqual(all, DICOMArchiveEntityPage(values: ["2.25.3", "2.25.2", "2.25.1"], total: 3))
+        }
+    }
+
     /// Thousands of entries leave together, with the rows that index their UIDs and values.
     func testDeletesManyDocumentsTogether() async throws {
         let path = FileManager.default.temporaryDirectory

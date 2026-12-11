@@ -205,8 +205,10 @@ struct DICOMRequestDispatcher: Sendable {
             }
             do {
                 let identifier = try DICOMDataSetCoding.decode(payload.data(), transferSyntax: context.transferSyntax)
-                let items = try await retrieve.retrieve(
+                let retrieval = try await retrieve.retrieveItems(
                     identifier, informationModel: context.abstractSyntax, context: serviceContext)
+                let state = SubOperations(count: retrieval.count)
+                let cursor = RetrievalCursor(retrieval.items)
                 if command.field == .cMoveRequest {
                     guard let destinationTitle = command.moveDestination,
                           let destination = await retrieve.destination(for: destinationTitle),
@@ -214,14 +216,11 @@ struct DICOMRequestDispatcher: Sendable {
                         await respond(.moveDestinationUnknown)
                         return
                     }
-                    // At most 128 presentation contexts per association: the
-                    // instances go over as many associations as needed.
-                    let state = SubOperations(count: items.count)
-                    // Expand only negotiation metadata, never duplicate sub-operations.
-                    var plans: [(items: [DICOMRetrieveItem], offers: [DICOMRetrieveItem])] = []
-                    var batch: [DICOMRetrieveItem] = [], offers: [DICOMRetrieveItem] = [], keys: Set<String> = []
-                    for item in items {
+                    let originator = (association.negotiated.callingAETitle, id)
+                    /// The presentation contexts an instance needs, and the keys that count them.
+                    func negotiation(_ item: DICOMRetrieveItem) async throws -> (offers: [DICOMRetrieveItem], keys: Set<String>) {
                         let syntaxes = try await retrieve.transferSyntaxes(for: item, context: serviceContext)
+                        // Expand only negotiation metadata, never duplicate sub-operations.
                         let representations = (syntaxes.isEmpty ? [item.transferSyntaxUID] : syntaxes).map {
                             DICOMRetrieveItem(sopClassUID: item.sopClassUID, sopInstanceUID: item.sopInstanceUID,
                                 transferSyntaxUID: $0, payload: .init(data: Data()))
@@ -231,10 +230,57 @@ struct DICOMRequestDispatcher: Sendable {
                             needed.insert(item.sopClassUID + " " + rep.transferSyntaxUID)
                         }
                         guard needed.count <= 128 else { throw DICOMServiceError(status: .retrieveOutOfResourcesForSuboperations) }
-                        if keys.union(needed).count > 128 && !batch.isEmpty {
+                        return (representations, needed)
+                    }
+                    // The first instances, read ahead, choose the presentation contexts of
+                    // a first association; the next ones go over it as they are read when
+                    // it has their contexts, else wait for the associations that follow,
+                    // at most 128 presentation contexts each.
+                    var deferred: [DICOMRetrieveItem] = []
+                    var first: [DICOMRetrieveItem] = [], offers: [DICOMRetrieveItem] = [], keys: Set<String> = []
+                    while first.count < Self.moveLookahead, let item = await cursor.next(state) {
+                        do {
+                            let needs = try await negotiation(item)
+                            if keys.union(needs.keys).count > 128 {
+                                deferred.append(item)
+                            } else {
+                                first.append(item); offers += needs.offers; keys.formUnion(needs.keys)
+                            }
+                        } catch {
+                            state.fail([item])
+                        }
+                    }
+                    if !first.isEmpty {
+                        do {
+                            try await outgoingClient.withAssociation(
+                                to: destination, presentationContexts: DICOMPresentationContextProposal.proposals(for: offers)
+                            ) { outgoing in
+                                for item in first {
+                                    guard await subOperation(item, through: outgoing, moveOriginator: originator, state: state,
+                                                             respond: respond, context: serviceContext) else { return }
+                                }
+                                while let item = await cursor.next(state) {
+                                    guard let needs = try? await negotiation(item) else { state.fail([item]); continue }
+                                    guard needs.keys.isSubset(of: keys) else { deferred.append(item); continue }
+                                    guard await subOperation(item, through: outgoing, moveOriginator: originator, state: state,
+                                                             respond: respond, context: serviceContext) else { return }
+                                }
+                            }
+                        } catch {
+                            runtime.logger.warning("C-MOVE to \(destinationTitle) failed: \(error)")
+                            state.fail(first)
+                            while let item = await cursor.next(state) { state.fail([item]) }
+                        }
+                    }
+                    var plans: [(items: [DICOMRetrieveItem], offers: [DICOMRetrieveItem])] = []
+                    var batch: [DICOMRetrieveItem] = []
+                    offers = []; keys = []
+                    for item in deferred where !state.cancelled {
+                        guard let needs = try? await negotiation(item) else { state.fail([item]); continue }
+                        if keys.union(needs.keys).count > 128 && !batch.isEmpty {
                             plans.append((batch, offers)); batch = []; offers = []; keys = []
                         }
-                        batch.append(item); offers += representations; keys.formUnion(needed)
+                        batch.append(item); offers += needs.offers; keys.formUnion(needs.keys)
                     }
                     if !batch.isEmpty { plans.append((batch, offers)) }
                     for plan in plans {
@@ -244,22 +290,25 @@ struct DICOMRequestDispatcher: Sendable {
                             try await outgoingClient.withAssociation(
                                 to: destination, presentationContexts: DICOMPresentationContextProposal.proposals(for: plan.offers)
                             ) { outgoing in
-                                await subOperations(batch, through: outgoing, moveOriginator: (
-                                    association.negotiated.callingAETitle, id), state: state, respond: respond,
-                                    context: serviceContext)
+                                for item in batch {
+                                    guard await subOperation(item, through: outgoing, moveOriginator: originator, state: state,
+                                                             respond: respond, context: serviceContext) else { return }
+                                }
                             }
                         } catch {
                             runtime.logger.warning("C-MOVE to \(destinationTitle) failed: \(error)")
                             state.fail(batch)
                         }
                     }
-                    await finish(state, respond: respond, context: serviceContext)
                 } else {
-                    let state = SubOperations(count: items.count)
-                    await subOperations(items, through: association, moveOriginator: nil, state: state, respond: respond,
-                                        context: serviceContext)
-                    await finish(state, respond: respond, context: serviceContext)
+                    while let item = await cursor.next(state) {
+                        guard await subOperation(item, through: association, moveOriginator: nil, state: state,
+                                                 respond: respond, context: serviceContext) else { break }
+                    }
                 }
+                if let error = cursor.error { runtime.logger.warning("\(command.field) stopped reading its instances: \(error)") }
+                state.settle()
+                await finish(state, respond: respond, context: serviceContext)
             } catch let error as DICOMServiceError {
                 await respond(error.status, comment: error.comment)
             } catch {
@@ -520,53 +569,86 @@ struct DICOMRequestDispatcher: Sendable {
             progress = DICOMRetrieveProgress(remaining: count)
         }
 
+        /// Counts the instances announced but never read as failed, unless
+        /// the retrieval was cancelled.
+        func settle() {
+            guard !cancelled, progress.remaining > 0 else { return }
+            progress.failed += progress.remaining
+            progress.remaining = 0
+        }
+
         /// Counts the instances of a batch not yet attempted as failed.
         func fail(_ batch: [DICOMRetrieveItem]) {
             for item in batch where !attempted.contains(item.sopInstanceUID) {
                 attempted.insert(item.sopInstanceUID)
-                progress.remaining -= 1
+                progress.remaining = max(0, progress.remaining - 1)
                 progress.failed += 1
                 failedInstances.append(item.sopInstanceUID)
             }
         }
     }
 
-    /// Sends the instances by C-STORE, reporting progress after each
-    /// (PS3.4 C.4.2.3, C.4.3.3).
-    private func subOperations(
-        _ items: [DICOMRetrieveItem], through association: DICOMAssociation, moveOriginator: (String, UInt16)?,
+    /// Instances read ahead of a C-MOVE to choose the presentation contexts
+    /// of its first association.
+    static let moveLookahead = 32
+
+    /// The instances of a retrieval, read one at a time; an error ends them.
+    final class RetrievalCursor: @unchecked Sendable {
+        private var iterator: AsyncThrowingStream<DICOMRetrieveItem, Error>.AsyncIterator
+        private(set) var error: Error?
+
+        init(_ items: AsyncThrowingStream<DICOMRetrieveItem, Error>) {
+            iterator = items.makeAsyncIterator()
+        }
+
+        /// The next instance, or nil once they are all read, the retrieval
+        /// cancelled, or their reading failed.
+        func next(_ state: SubOperations) async -> DICOMRetrieveItem? {
+            guard error == nil, !state.cancelled else { return nil }
+            do {
+                return try await iterator.next()
+            } catch {
+                self.error = error
+                return nil
+            }
+        }
+    }
+
+    /// Sends an instance by C-STORE, reporting progress after it (PS3.4
+    /// C.4.2.3, C.4.3.3); false once the retrieval is cancelled.
+    private func subOperation(
+        _ item: DICOMRetrieveItem, through association: DICOMAssociation, moveOriginator: (String, UInt16)?,
         state: SubOperations, respond: (DICOMStatus, String?, DICOMDataSetPayload?, DICOMRetrieveProgress?) async -> Void,
         context: DICOMServiceContext
-    ) async {
-        for item in items {
-            if await context.isCancelled {
-                state.cancelled = true
-                return
+    ) async -> Bool {
+        if await context.isCancelled {
+            state.cancelled = true
+            return false
+        }
+        state.attempted.insert(item.sopInstanceUID)
+        state.progress.remaining = max(0, state.progress.remaining - 1)
+        do {
+            let accepted = association.negotiated.presentationContexts.values
+                .filter { $0.abstractSyntax == item.sopClassUID && (association.runtime.role == .acceptor ? $0.requestorIsSCP : $0.requestorIsSCU) }
+                .sorted { $0.id < $1.id }.map(\.transferSyntax)
+            let selected = try await retrieve?.representation(for: item, acceptedTransferSyntaxes: accepted, context: context) ?? item
+            guard selected.sopClassUID == item.sopClassUID, selected.sopInstanceUID == item.sopInstanceUID else {
+                throw DICOMServiceError(status: .unableToProcess, comment: "Representation changed DICOM identity")
             }
-            state.attempted.insert(item.sopInstanceUID)
-            state.progress.remaining -= 1
-            do {
-                let accepted = association.negotiated.presentationContexts.values
-                    .filter { $0.abstractSyntax == item.sopClassUID && (association.runtime.role == .acceptor ? $0.requestorIsSCP : $0.requestorIsSCU) }
-                    .sorted { $0.id < $1.id }.map(\.transferSyntax)
-                let selected = try await retrieve?.representation(for: item, acceptedTransferSyntaxes: accepted, context: context) ?? item
-                guard selected.sopClassUID == item.sopClassUID, selected.sopInstanceUID == item.sopInstanceUID else {
-                    throw DICOMServiceError(status: .unableToProcess, comment: "Representation changed DICOM identity")
-                }
-                let status = try await association.store(selected, moveOriginator: moveOriginator)
-                switch status.category {
-                case .success: state.progress.completed += 1
-                case .warning: state.progress.warning += 1
-                default:
-                    state.progress.failed += 1
-                    state.failedInstances.append(item.sopInstanceUID)
-                }
-            } catch {
+            let status = try await association.store(selected, moveOriginator: moveOriginator)
+            switch status.category {
+            case .success: state.progress.completed += 1
+            case .warning: state.progress.warning += 1
+            default:
                 state.progress.failed += 1
                 state.failedInstances.append(item.sopInstanceUID)
             }
-            if state.progress.remaining > 0 { await respond(.pending, nil, nil, state.progress) }
+        } catch {
+            state.progress.failed += 1
+            state.failedInstances.append(item.sopInstanceUID)
         }
+        if state.progress.remaining > 0 { await respond(.pending, nil, nil, state.progress) }
+        return true
     }
 
     /// The final response of a C-MOVE or C-GET.
