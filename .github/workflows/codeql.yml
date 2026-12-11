@@ -16,8 +16,10 @@ jobs:
   analyze:
     name: Analyze Swift
     runs-on: macos-26
-    # A Swift analysis takes well under an hour: a stuck one must not hold a macOS runner for six hours.
-    timeout-minutes: 60
+    # The traced build of the package and its vendored C codecs takes most of an hour in release
+    # (the pass of 11/12/2026 was stopped at 60 minutes while compiling): a debug build is enough for
+    # the extractor, and a stuck pass must still not hold a macOS runner for six hours.
+    timeout-minutes: 120
     permissions:
       security-events: write
     steps:
@@ -26,7 +28,8 @@ jobs:
         with:
           languages: swift
           build-mode: manual
-      - run: swift build -c release
+      # Debug: the extractor reads the code as compiled, without the time of the optimiser.
+      - run: swift build
       - uses: github/codeql-action/analyze@v4
         with:
           category: "/language:swift"
