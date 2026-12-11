@@ -213,10 +213,12 @@ public struct DICOMwebOriginServer: Sendable {
         if let study = resource.study { _ = identifier.set(value: study, forTagName: "StudyInstanceUID") }
         if let series = resource.series { _ = identifier.set(value: series, forTagName: "SeriesInstanceUID") }
 
-        let matches = try await search.search(identifier, level: level, query: query, context: context)
-        let limit = min(query.limit ?? configuration.maximumResults, configuration.maximumResults)
-        let page = Array(matches.dropFirst(query.offset).prefix(limit))
-        let remaining = max(0, matches.count - query.offset - page.count)
+        // Only the page is answered (PS3.18 8.3.4.4): the service need not make the other matches.
+        let limit = max(0, min(query.limit ?? configuration.maximumResults, configuration.maximumResults))
+        let end = query.offset > Int.max - limit ? Int.max : query.offset + limit
+        let found = try await search.search(identifier, level: level, query: query, range: query.offset..<end, context: context)
+        let page = found.matches
+        let remaining = max(0, found.total - query.offset - page.count)
         for match in page {
             if let url = retrieveURL(of: match, level: level, baseURI: context.baseURI) {
                 _ = match.set(value: url, forTagName: "RetrieveURL")
