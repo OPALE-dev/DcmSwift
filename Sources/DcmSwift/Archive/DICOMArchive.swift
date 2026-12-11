@@ -425,10 +425,21 @@ public actor DICOMArchive {
     /// - Returns: The matches of `range`, and the number of matches.
     public nonisolated func find(_ identifier: DataSet, range: Range<Int>) async throws -> (matches: [DataSet], total: Int) {
         let level = identifier.string(forTag: "QueryRetrieveLevel") ?? ""
-        let groups = try await match(identifier, level: level)
-        var matches = Matches(level: level, groups: groups, summaries: try await summarizes(level) ? [:] : nil)
-        try await matchModalities(&matches, identifier)
-        let page = range.clamped(to: 0..<matches.groups.count)
+        var matches: Matches
+        let page: Range<Int>
+        let total: Int
+        if let entities = try await entityPage(identifier, level: level, range: range) {
+            // The entities of the page alone, from an index that lists them.
+            matches = Matches(level: level, groups: entities.groups, summaries: try await summarizes(level) ? [:] : nil)
+            page = 0..<entities.groups.count
+            total = entities.total
+        } else {
+            matches = Matches(level: level, groups: try await match(identifier, level: level),
+                              summaries: try await summarizes(level) ? [:] : nil)
+            try await matchModalities(&matches, identifier)
+            page = range.clamped(to: 0..<matches.groups.count)
+            total = matches.groups.count
+        }
         try await summarize(&matches, page)
         let requested = identifier.allElements.map(\.name)
         let responses = matches.groups[page].map { group in
@@ -447,7 +458,45 @@ public actor DICOMArchive {
             }
             return match
         }
-        return (responses, matches.groups.count)
+        return (responses, total)
+    }
+
+    /// The groups of the entities of a page of `match(_:level:)`, and the number of entities,
+    /// when the index lists the entities of the level: a study, series or instance query whose
+    /// conditions are UIDs (universal matching, or the UIDs of the levels above), matched
+    /// exactly by the index. Nil otherwise: every candidate instance is read then.
+    nonisolated func entityPage(_ identifier: DataSet, level: String,
+                                range: Range<Int>) async throws -> (groups: [[Record]], total: Int)? {
+        guard let depth = Self.levels.firstIndex(where: { $0.level == level }), level != "PATIENT",
+              let tag = Self.tags[Self.levels[depth].unique] else { return nil }
+        // Modalities in Study filters the studies after their summaries.
+        if level == "STUDY", let values = identifier.textValues(forTag: "ModalitiesInStudy")?.filter({ !$0.isEmpty }),
+           !values.isEmpty, !values.contains("*") { return nil }
+        var uids: [String: [String]] = [:]
+        var conditions: [(String, String)] = []
+        for key in Self.levels[...depth].flatMap(\.keys) {
+            guard let values = identifier.textValues(forTag: key) else { continue }
+            let value = values.joined(separator: "\\")
+            guard !value.isEmpty, value != "*" else { continue }
+            // UID list matching is equality (PS3.4 C.2.2.2.2): the index answers it exactly.
+            guard let keyTag = Self.tags[key], DicomSpec.shared.vrForTag(withCode: keyTag.lowercased()) == .UI else { return nil }
+            uids[keyTag] = value.split(separator: "\\").map(String.init)
+            conditions.append((key, value))
+        }
+        guard let page = try await index.entities(in: .instances, identifiedBy: tag, uids: uids,
+                                                  orderedBy: "location", range: range) else { return nil }
+        guard !page.values.isEmpty else { return ([], page.total) }
+        let unique = Self.levels[depth].unique
+        let documents = try await index.documents(in: .instances, matching: DICOMQuery(conditions: [
+            .init(path: [tag], vr: "UI", constraint: .equals(page.values)),
+        ]))
+        var groups: [String: [Record]] = [:]
+        for record in documents.map(Self.record).sorted(by: { $0.location < $1.location }) where conditions.allSatisfy({ key, value in
+            DICOMQueryMatching.matches(record.attributes[key] ?? "", key: value, keyword: key)
+        }) {
+            groups[record.attributes[unique] ?? "", default: []].append(record)
+        }
+        return (page.values.compactMap { groups[$0] }, page.total)
     }
 
     /// A return key: an indexed attribute or a count of the entity.

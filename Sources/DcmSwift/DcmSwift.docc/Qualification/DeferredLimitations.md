@@ -536,11 +536,14 @@ conformance without that evidence.
 - The memory and file indexes ignore query conditions and let the services
   filter every document of a collection.
 - Matching is done on instances: a query reads (and an index decodes) every
-  instance that may match, before its entities are grouped, even for a page of
-  QIDO-RS or the first C-FIND response; only the counts of the entities are
-  read apart, and only for studies and series by an index that summarizes them
-  (patients are counted from their instances). No index keeps tables of
-  patients, studies, or series.
+  instance that may match, before its entities are grouped, even for the first
+  C-FIND response. A page of QIDO-RS reads the entities of the page alone only
+  for studies, series and instances, whose conditions are UIDs, from an index
+  that lists entities and whose instances each hold one value of those UIDs;
+  a condition on another attribute (a name, a date, a modality) and the
+  patient level read every candidate. Only the counts of the entities are read
+  apart, and only for studies and series by an index that summarizes them
+  (patients are counted from their instances).
 - C-MOVE reads its first 32 instances before it opens its first association,
   to propose their presentation contexts; an instance read later whose
   contexts that association lacks waits for the associations opened after the

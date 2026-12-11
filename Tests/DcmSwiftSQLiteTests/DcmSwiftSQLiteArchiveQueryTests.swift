@@ -195,8 +195,11 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
         let byName = try await index.summaries(in: .instances, groupedBy: "00100010", values: ["DOE^JANE"])
         XCTAssertNil(byName, "a name is not a UID")
 
+        // Pages from the index (its entities, its summaries), against the memory archive that reads every instance.
+        let memory = DICOMArchive(index: DICOMMemoryArchiveIndex(), store: DICOMFileInstanceStore(directory: FileManager.default.temporaryDirectory))
+        try await memory.index(records)
         for identifier in Self.identifiers {
-            let all = try await archive.find(identifier)
+            let all = try await memory.find(identifier)
             var pages: [DataSet] = []
             var start = 0
             while true {
@@ -400,10 +403,24 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
             alone.append(String(format: "%d in %.0f ms", count, Date().timeIntervalSince(start) * 1000))
         }
 
+        // A page of 10 of QIDO-RS, universal: the entities of the page alone are read (#501).
+        var pages: [String] = []
+        for (level, keys) in [("STUDY", ["StudyInstanceUID": "", "PatientName": "", "NumberOfStudyRelatedInstances": "", "ModalitiesInStudy": ""]),
+                              ("SERIES", ["SeriesInstanceUID": "", "Modality": "", "NumberOfSeriesRelatedInstances": ""])] {
+            let identifier = Self.identifier(level, keys)
+            let start = Date()
+            let page = try await archive.find(identifier, range: 0..<10)
+            let elapsed: Double = Date().timeIntervalSince(start)
+            XCTAssertEqual(page.matches.count, 10)
+            XCTAssertLessThan(elapsed, 0.3, "a universal page of " + level)
+            pages.append(level + " " + String(Int(elapsed * 1000)) + " ms of " + String(page.total))
+        }
+
         let sent = associations * perAssociation
         let line = String(format: "ARCHIVE LOAD: %d instances over %d associations in %.2f s, %.0f per second, beside %d C-FIND on %d entries; resident memory +%d MiB",
                           sent, associations, stored.seconds, Double(sent) / stored.seconds, queried.answered, indexed, growth >> 20)
             + "; each query alone: " + alone.joined(separator: ", ")
+            + "; universal QIDO page of 10: " + pages.joined(separator: ", ")
         print(line)
         if let file = ProcessInfo.processInfo.environment["DCMSWIFT_BENCH_REPORT"] {
             try? (((try? String(contentsOfFile: file, encoding: .utf8)) ?? "") + line + "\n").write(toFile: file, atomically: true, encoding: .utf8)

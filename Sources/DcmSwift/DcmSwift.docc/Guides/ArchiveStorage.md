@@ -127,6 +127,11 @@ the first Pending response leaves before the counts of the last entity are
 read. QIDO-RS asks the service only for the page `offset` and `limit` select,
 through `search(_:level:query:range:context:)` of ``DICOMwebSearchService``,
 and ``DICOMArchive/find(_:range:)`` makes the responses of that page alone.
+When the index lists entities
+(``DICOMArchiveIndex/entities(in:identifiedBy:uids:orderedBy:range:)``, as
+`DICOMSQLiteArchiveIndex` does from its index of UIDs), a study, series or
+instance query whose conditions are UIDs (universal matching, or the UIDs of
+the levels above) reads the instances of the entities of its page only.
 
 C-MOVE and C-GET send their instances as they are read:
 `retrieveItems(_:informationModel:context:)` of ``DICOMRetrieveService``
