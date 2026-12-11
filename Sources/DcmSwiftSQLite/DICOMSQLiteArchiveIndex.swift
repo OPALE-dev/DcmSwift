@@ -420,6 +420,59 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
+    /// The UIDs whose entities `summaries(in:groupedBy:values:)` counts: Study, Series and SOP
+    /// Instance UIDs, SOP Class UID.
+    public static let summarizedTags: Set<String> = ["0020000D", "0020000E", "00080018", "00080016"]
+
+    /// The summaries of the entities of a UID, counted in SQLite by the index of the UIDs
+    /// and of the values: no document is decoded. Modality comes from `archive_values`, the UIDs
+    /// from `archive_uids`; nil for a `tag` other than `summarizedTags`.
+    public func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
+                          values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]? {
+        guard Self.summarizedTags.contains(tag) else { return nil }
+        guard !values.isEmpty else { return [:] }
+        try indexValuesIfNeeded()
+        // The values as one JSON array: no limit of bound variables.
+        let list = String(decoding: try JSONSerialization.data(withJSONObject: values.sorted()), as: UTF8.self)
+        let entities = "FROM archive_uids g WHERE g.collection=?1 AND g.tag=?2 AND g.value IN (SELECT value FROM json_each(?3))"
+        func rows(_ sql: String, _ row: (OpaquePointer) -> Void) throws {
+            let statement = try prepare(sql)
+            defer { sqlite3_finalize(statement) }
+            try bind(collection.rawValue, to: statement, at: 1)
+            try bind(tag, to: statement, at: 2)
+            try bind(list, to: statement, at: 3)
+            while try step(statement) == SQLITE_ROW { row(statement) }
+        }
+        func text(_ statement: OpaquePointer, _ column: Int32) -> String {
+            sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+        }
+        var summaries: [String: DICOMArchiveEntitySummary] = [:]
+        try rows("SELECT g.value, count(DISTINCT g.id) " + entities + " GROUP BY g.value") { statement in
+            summaries[text(statement, 0)] = DICOMArchiveEntitySummary(
+                instances: Int(sqlite3_column_int64(statement, 1)), series: 0, studies: 0, modalities: [], sopClasses: [])
+        }
+        // The other UIDs of the documents of each entity, by the primary key of `archive_uids`.
+        try rows("SELECT g.value, o.tag, count(DISTINCT o.value) " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_uids o ON o.collection=g.collection AND o.id=g.id AND o.tag IN ('0020000D','0020000E') WHERE")
+            + " GROUP BY g.value, o.tag") { statement in
+            let count = Int(sqlite3_column_int64(statement, 2))
+            if text(statement, 1) == "0020000D" { summaries[text(statement, 0)]?.studies = count }
+            else { summaries[text(statement, 0)]?.series = count }
+        }
+        try rows("SELECT DISTINCT g.value, o.value " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_uids o ON o.collection=g.collection AND o.id=g.id AND o.tag='00080016' WHERE")
+            + " ORDER BY g.value, o.value") { statement in
+            summaries[text(statement, 0)]?.sopClasses.append(text(statement, 1))
+        }
+        // By document: the index of the values of a tag would read every Modality of the collection.
+        try rows("SELECT DISTINCT g.value, v.value " + entities.replacingOccurrences(
+            of: "WHERE", with: "JOIN archive_values v INDEXED BY archive_values_document ON v.collection=g.collection AND v.id=g.id AND v.tag='00080060' WHERE")
+            + " AND v.value IS NOT NULL AND v.value<>'' ORDER BY g.value, v.value") { statement in
+            summaries[text(statement, 0)]?.modalities.append(text(statement, 1))
+        }
+        return summaries
+    }
+
     /// The identifiers of a collection with one value of their metadata, read without decoding
     /// the documents: an application compares them with its own records at launch.
     public func identifiers(in collection: DICOMArchiveCollection, metadata key: String) throws -> [String: String] {

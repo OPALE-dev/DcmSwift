@@ -23,6 +23,7 @@ public enum DICOMArchiveConformance {
         try await collections(makeIndex())
         try await queries(makeIndex())
         try await metadataLookup(makeIndex())
+        try await summaries(makeIndex())
     }
 
     static func expect(_ condition: Bool, _ message: @autoclosure () -> String) throws {
@@ -142,6 +143,43 @@ public enum DICOMArchiveConformance {
         try expect(two.sorted() == ["A|1.2.4", "C|" + DICOMSOPClass.upsGlobalSubscription], "metadata lookup found \(two)")
         try expect(try await index.documents(in: collection, metadata: "uid", oneOf: ["9"]).isEmpty,
                    "metadata lookup finds nothing for an unknown value")
+    }
+
+    /// `summaries(in:groupedBy:values:)`, when the index computes it, counts
+    /// every document of each entity and only non-empty values; nil is the
+    /// default, the services then count the documents themselves.
+    static func summaries(_ index: DICOMArchiveIndex) async throws {
+        let collection = DICOMArchiveCollection.instances
+        let study = "1.2.826.0.1.3680043.2.1125.302"
+        let other = "1.2.826.0.1.3680043.2.1125.303"
+        let instances: [(String, String, String, [String], String)] = [
+            ("1", study, ".1", ["CT"], DICOMSOPClass.storage[0]),
+            ("2", study, ".1", ["CT"], DICOMSOPClass.storage[0]),
+            ("3", study, ".2", ["PT", "CT"], DICOMSOPClass.storage[1]),
+            ("4", study, ".3", [], DICOMSOPClass.storage[1]),
+            ("5", other, ".1", ["MR"], DICOMSOPClass.storage[2]),
+        ]
+        for (number, studyUID, series, modalities, sopClass) in instances {
+            let uid = "1.2.826.0.1.3680043.2.1125.304.\(number)"
+            try await index.save(DICOMArchiveDocument(id: uid, attributes: [
+                "00080016": attribute("UI", [sopClass]), "00080018": attribute("UI", [uid]),
+                "00080060": attribute("CS", modalities), "0020000D": attribute("UI", [studyUID]),
+                "0020000E": attribute("UI", [studyUID + series]),
+            ], metadata: ["location": uid]), in: collection)
+        }
+        guard let found = try await index.summaries(in: collection, groupedBy: "0020000D", values: [study, other, "9.9"]) else {
+            return
+        }
+        try expect(found.count == 2, "summaries of the two studies held, not \(found.keys.sorted())")
+        try expect(found[study] == DICOMArchiveEntitySummary(
+            instances: 4, series: 3, studies: 1, modalities: ["CT", "PT"],
+            sopClasses: [DICOMSOPClass.storage[0], DICOMSOPClass.storage[1]].sorted()),
+                   "summary of a study: \(String(describing: found[study]))")
+        try expect(found[other]?.instances == 1 && found[other]?.modalities == ["MR"], "summary of another study")
+        let series = try await index.summaries(in: collection, groupedBy: "0020000E", values: [study + ".1"])
+        try expect(series?[study + ".1"]?.instances == 2 && series?[study + ".1"]?.series == 1, "summary of a series")
+        let none = try await index.summaries(in: collection, groupedBy: "0020000D", values: [])
+        try expect(none?.isEmpty == true, "no summary for no value")
     }
 
     // MARK: Queries
