@@ -147,7 +147,8 @@ public enum DICOMArchiveConformance {
 
     /// `summaries(in:groupedBy:values:)`, when the index computes it, counts
     /// every document of each entity and only non-empty values; nil is the
-    /// default, the services then count the documents themselves.
+    /// default, the services then count the documents themselves. So does
+    /// `entities(in:identifiedBy:uids:orderedBy:range:)` list them.
     static func summaries(_ index: DICOMArchiveIndex) async throws {
         let collection = DICOMArchiveCollection.instances
         let study = "1.2.826.0.1.3680043.2.1125.302"
@@ -166,6 +167,16 @@ public enum DICOMArchiveConformance {
                 "00080060": attribute("CS", modalities), "0020000D": attribute("UI", [studyUID]),
                 "0020000E": attribute("UI", [studyUID + series]),
             ], metadata: ["location": uid]), in: collection)
+        }
+        // The entities, when the index lists them: ordered by their first location, a page at a time.
+        if let page = try await index.entities(in: collection, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<Int.max) {
+            try expect(page == DICOMArchiveEntityPage(values: [study, other], total: 2), "the studies, by location: \(page)")
+            let second = try await index.entities(in: collection, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 1..<2)
+            try expect(second == DICOMArchiveEntityPage(values: [other], total: 2), "the second page of studies")
+            let series = try await index.entities(in: collection, identifiedBy: "0020000E", uids: ["0020000D": [study]],
+                                                  orderedBy: "location", range: 0..<Int.max)
+            try expect(series == DICOMArchiveEntityPage(values: [study + ".1", study + ".2", study + ".3"], total: 3),
+                       "the series of a study: \(String(describing: series))")
         }
         guard let found = try await index.summaries(in: collection, groupedBy: "0020000D", values: [study, other, "9.9"]) else {
             return

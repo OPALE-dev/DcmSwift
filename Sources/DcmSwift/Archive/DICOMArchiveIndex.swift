@@ -145,6 +145,41 @@ public protocol DICOMArchiveIndex: Sendable {
     ///   - values: The values of `tag` of the entities to summarize.
     func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
                    values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]?
+
+    /// One page of the entities a UID identifies (studies, series, instances), and their number,
+    /// read at the level of the entity: QIDO-RS answers a page of a large archive without
+    /// reading every instance.
+    ///
+    /// The entities are the distinct values of `tag` among the documents whose UID attributes
+    /// hold one of the values `uids` gives for them (every document when `uids` is empty),
+    /// ordered by the smallest metadata `order` of those documents, then by value. The index
+    /// returns nil when it cannot answer exactly: the default, and any document of the collection
+    /// without exactly one value of `tag` or of a key of `uids`. The services read the documents
+    /// then.
+    /// - Parameters:
+    ///   - collection: The collection of the documents, usually `.instances`.
+    ///   - tag: The UID attribute of the entities, as 8 upper-case hexadecimal digits.
+    ///   - uids: The values a document's UID attributes must hold, by tag; any value of each list.
+    ///   - order: The metadata whose smallest value orders the entities, such as `location`.
+    ///   - range: The positions of the entities of the page.
+    func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
+                  orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage?
+}
+
+/// One page of the entities of an archive index, and how many there are in all.
+public struct DICOMArchiveEntityPage: Sendable, Equatable {
+    /// The values that identify the entities of the page, in their order.
+    public var values: [String]
+    /// The number of entities in all pages.
+    public var total: Int
+
+    /// - Parameters:
+    ///   - values: The values that identify the entities of the page, in their order.
+    ///   - total: The number of entities in all pages.
+    public init(values: [String], total: Int) {
+        self.values = values
+        self.total = total
+    }
 }
 
 /// What the instances of an entity of an archive (a study, a series) hold: the counts and the
@@ -208,6 +243,11 @@ extension DICOMArchiveIndex {
 
     public func summaries(in collection: DICOMArchiveCollection, groupedBy tag: String,
                           values: Set<String>) async throws -> [String: DICOMArchiveEntitySummary]? {
+        nil
+    }
+
+    public func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
+                         orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage? {
         nil
     }
 }
