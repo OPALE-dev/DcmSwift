@@ -225,6 +225,51 @@ final class DcmSwiftEnhancedConversionTests: XCTestCase {
         XCTAssertEqual(metadata[0].sopInstanceUID, uid)
     }
 
+    /// A view asked for one patient or one study converts the instances of that patient only, and
+    /// answers as the view of the whole archive does.
+    func testArchiveViewConvertsOnlyThePatientsSelected() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = DICOMArchive(directory: directory)
+        for patient in 1...3 {
+            for frame in 1...2 {
+                let data = source(frame)
+                for (name, value) in [("PatientID", "P\(patient)"), ("StudyInstanceUID", "1.2.826.0.1.3680043.10.998.\(patient)"),
+                                      ("SeriesInstanceUID", "1.2.826.0.1.3680043.10.998.\(patient).1"),
+                                      ("SOPInstanceUID", "1.2.826.0.1.3680043.10.998.\(patient).1.\(frame)")] {
+                    _ = data.set(value: value, forTagName: name)
+                }
+                let item = try DICOMRetrieveItem(dataSet: data)
+                try await archive.store(.init(sopClassUID: item.sopClassUID, sopInstanceUID: item.sopInstanceUID, transferSyntaxUID: item.transferSyntaxUID,
+                    payload: item.payload, moveOriginatorAETitle: nil, moveOriginatorMessageID: nil, sourceAETitle: "SCU"))
+            }
+        }
+        func identifier(_ attributes: [String: String]) -> DataSet {
+            let result = DataSet(); _ = result.set(value: "IMAGE", forTagName: "QueryRetrieveLevel")
+            for (key, value) in attributes.merging(["QueryRetrieveView": "ENHANCED", "SOPInstanceUID": "", "PatientID": "", "StudyInstanceUID": ""], uniquingKeysWith: { lhs, _ in lhs }) {
+                _ = result.set(value: value, forTagName: key)
+            }
+            return result
+        }
+        let options: DICOMQueryRetrieveOptions = [.enhancedMultiFrameConversion, .relational]
+        let whole = try await archive.queryRetrieveView(identifier([:]))
+        let everything = try await whole.extendedFind(identifier([:]), level: "IMAGE", options: options)
+        XCTAssertEqual(everything.count, 3, "one enhanced instance per patient")
+        for selection in [["StudyInstanceUID": "1.2.826.0.1.3680043.10.998.2"], ["PatientID": "P2"]] {
+            let query = identifier(selection)
+            let view = try await archive.queryRetrieveView(query)
+            let converted = try await view.index.documents(in: .instances, matching: DICOMQuery(conditions: []))
+            XCTAssertEqual(converted.count, 1, "only patient P2 converted for \(selection)")
+            let found = try await view.extendedFind(query, level: "IMAGE", options: options)
+            let expected = everything.filter { $0.string(forTag: "PatientID") == "P2" }
+            XCTAssertEqual(found.map { $0.string(forTag: "SOPInstanceUID") }, expected.map { $0.string(forTag: "SOPInstanceUID") })
+        }
+        let nobody = try await archive.queryRetrieveView(identifier(["PatientID": "P9"]))
+        let none = try await nobody.index.documents(in: .instances, matching: DICOMQuery(conditions: []))
+        XCTAssertTrue(none.isEmpty)
+    }
+
     func testTransitiveCyclicReferencesAreClosed() throws {
         let image = source(1)
         let a = DcmSwiftIODValidationTests.secondaryCaptureImage(), b = DcmSwiftIODValidationTests.secondaryCaptureImage()
