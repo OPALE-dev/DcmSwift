@@ -78,7 +78,9 @@ public actor DICOMArchive {
     static func record(location: String, header: DICOMPart10Header, dataSet: DataSet) -> Record {
         var attributes: [String: String] = [:]
         for key in indexedKeys {
-            if let values = dataSet.textValues(forTag: key) { attributes[key] = values.joined(separator: "\\") }
+            if let values = dataSet.textValues(forTag: key) ?? numericValues(dataSet.element(forTagName: key)) {
+                attributes[key] = values.joined(separator: "\\")
+            }
         }
         // The data set's UIDs prevail over File Meta Information that
         // disagrees with them.
@@ -88,8 +90,32 @@ public actor DICOMArchive {
                       transferSyntaxUID: header.transferSyntaxUID, attributes: attributes)
     }
 
+    /// The Values of a binary numeric element (US, UL, SS, SL, SV, UV, FL,
+    /// FD), as text: Rows, Columns, Bits Allocated have no text Values.
+    static func numericValues(_ element: DataElement?) -> [String]? {
+        guard let element else { return nil }
+        if let values = element.uint16Values { return values.map { String($0) } }
+        if let values = element.uint32Values { return values.map { String($0) } }
+        if let values = element.int16Values { return values.map { String($0) } }
+        if let values = element.int32Values { return values.map { String($0) } }
+        if let values = element.uint64Values { return values.map { String($0) } }
+        if let values = element.int64Values { return values.map { String($0) } }
+        if let values = element.float32Values { return values.map { String($0) } }
+        if let values = element.float64Values { return values.map { String($0) } }
+        return nil
+    }
+
+    /// The VRs whose Values the DICOM JSON Model writes as numbers (PS3.18 F.2.3).
+    static let numberVRs: Set<String> = ["US", "UL", "SS", "SL", "SV", "UV", "FL", "FD"]
+
+    /// The version of the attributes an index entry holds, in the metadata
+    /// `recordVersion` of its document: raised when the indexed attributes
+    /// or their form change. Version 2 indexes binary numeric Values, as
+    /// numbers. ``upgradeIndex()`` reads the instances of older entries again.
+    public static let recordVersion = "2"
+
     /// The index document of a record: its attributes in the DICOM JSON
-    /// Model, its location and transfer syntax as metadata.
+    /// Model, its location, transfer syntax and `recordVersion` as metadata.
     static func document(_ record: Record) -> DICOMArchiveDocument {
         var attributes: [String: Any] = [:]
         for (keyword, value) in record.attributes {
@@ -105,6 +131,14 @@ public actor DICOMArchive {
                     }
                     return groups
                 }]
+            } else if numberVRs.contains(vr) {
+                // Numbers, as the DICOM JSON Model writes them; a Value that is not one stays text.
+                let numbers: [Any] = values.map { value in
+                    if let integer = Int(value) { return integer }
+                    if let real = Double(value) { return real }
+                    return value
+                }
+                attributes[tag] = numbers.isEmpty ? ["vr": vr] : ["vr": vr, "Value": numbers]
             } else {
                 attributes[tag] = values.isEmpty ? ["vr": vr] : ["vr": vr, "Value": values]
             }
@@ -112,7 +146,7 @@ public actor DICOMArchive {
         return DICOMArchiveDocument(
             id: record.attributes["SOPInstanceUID"] ?? record.location, attributes: attributes,
             metadata: ["location": record.location, "sopClassUID": record.sopClassUID,
-                       "transferSyntaxUID": record.transferSyntaxUID])
+                       "transferSyntaxUID": record.transferSyntaxUID, "recordVersion": recordVersion])
     }
 
     static func record(_ document: DICOMArchiveDocument) -> Record {
@@ -144,12 +178,16 @@ public actor DICOMArchive {
     /// The data set of a received instance as its index entry needs it.
     static func indexedDataSet(of instance: DICOMReceivedInstance) throws -> DataSet {
         if let decoded = instance.decodedDataSet { return decoded }
-        let uid = instance.transferSyntaxUID
+        return try attributes(of: instance.payload, transferSyntax: instance.transferSyntaxUID)
+    }
+
+    /// The data set of a payload without its bulk data, as an index entry needs it.
+    static func attributes(of payload: DICOMDataSetPayload, transferSyntax uid: String) throws -> DataSet {
         guard !TransferSyntax.deflatesDataSet(uid), let syntax = TransferSyntax(uid),
-              let file = instance.payload.part10File(transferSyntax: uid).map({ (url: $0, raw: false) })
-                ?? instance.payload.rawDataSetFile.map({ (url: $0, raw: true) }) else {
+              let file = payload.part10File(transferSyntax: uid).map({ (url: $0, raw: false) })
+                ?? payload.rawDataSetFile.map({ (url: $0, raw: true) }) else {
             // In memory: the bytes are already read.
-            return try instance.dataSet()
+            return try DICOMDataSetCoding.decode(payload.data(), transferSyntax: uid)
         }
         // From the file: values of 64 KiB and more left in it, reading stopped at Pixel Data.
         let stream = DicomInputStream(url: file.url)
@@ -159,6 +197,43 @@ public actor DICOMArchive {
             throw DICOMCommandError("cannot parse the data set")
         }
         return dataSet
+    }
+
+    /// Reads again the instances whose index entries are older than
+    /// ``recordVersion``, and indexes them anew; returns how many. The
+    /// archive's own entry in the `archive` collection records the version
+    /// once done: later calls return at once. An entry whose instance cannot
+    /// be read stays as it is. Call it when an archive written by an earlier
+    /// version opens.
+    @discardableResult
+    public nonisolated func upgradeIndex() async throws -> Int {
+        let marker = try await index.document("index", in: .archive)
+        guard marker?.metadata["recordVersion"] != Self.recordVersion else { return 0 }
+        var upgraded = 0
+        var batch: [DICOMArchiveDocument] = []
+        for document in try await index.documents(in: .instances, matching: DICOMQuery(conditions: []))
+        where document.metadata["recordVersion"] != Self.recordVersion {
+            let old = Self.record(document)
+            guard await store.exists(old.location), let item = try? await store.item(at: old.location),
+                  let dataSet = try? Self.attributes(of: item.payload, transferSyntax: item.transferSyntaxUID) else { continue }
+            let header = DICOMPart10Header(sopClassUID: old.sopClassUID, sopInstanceUID: item.sopInstanceUID,
+                                           transferSyntaxUID: old.transferSyntaxUID, dataSetOffset: 0, dataSetLength: 0)
+            var updated = Self.document(Self.record(location: old.location, header: header, dataSet: dataSet))
+            // Metadata an application added stays.
+            updated.metadata = document.metadata.merging(updated.metadata) { $1 }
+            updated.id = document.id
+            batch.append(updated)
+            if batch.count == 500 {
+                try await index.save(batch, in: .instances)
+                upgraded += batch.count
+                batch = []
+            }
+        }
+        try await index.save(batch, in: .instances)
+        upgraded += batch.count
+        try await index.save(DICOMArchiveDocument(id: "index", attributes: [:], metadata: ["recordVersion": Self.recordVersion]),
+                             in: .archive)
+        return upgraded
     }
 
     /// Indexes a Part 10 file where it is, without copying it: an

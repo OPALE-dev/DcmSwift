@@ -75,6 +75,13 @@ Likewise, the `save(_:in:)` of ``DICOMArchiveIndex`` taking several documents sa
 them together, and the `index(_:)` of ``DICOMArchive`` taking records indexes several in one
 call: a server that receives many instances at once commits them together.
 
+The index entry of an instance holds the attributes of the PS3.4 C.6 key
+tables, binary numeric ones (Rows, Columns, Bits Allocated) as numbers, as
+the DICOM JSON Model writes them, and the `recordVersion` of
+``DICOMArchive/recordVersion`` in its metadata. When an archive written by an
+earlier version opens, ``DICOMArchive/upgradeIndex()`` reads the instances of
+older entries again, once.
+
 ### Queries
 
 ``DICOMArchiveIndex/documents(in:matching:)`` receives a ``DICOMQuery``: the

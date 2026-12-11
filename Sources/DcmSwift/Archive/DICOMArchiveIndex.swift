@@ -23,6 +23,8 @@ public struct DICOMArchiveCollection: RawRepresentable, Hashable, Sendable, Cust
     public static let unifiedProcedureSteps = DICOMArchiveCollection(rawValue: "unifiedProcedureSteps")
     /// Per-AE and global subscriptions to UPS events (PS3.4 CC.2.3).
     public static let unifiedProcedureStepSubscriptions = DICOMArchiveCollection(rawValue: "unifiedProcedureStepSubscriptions")
+    /// The archive's own entries, such as the version of its index entries.
+    public static let archive = DICOMArchiveCollection(rawValue: "archive")
 
     public var description: String { rawValue }
 }

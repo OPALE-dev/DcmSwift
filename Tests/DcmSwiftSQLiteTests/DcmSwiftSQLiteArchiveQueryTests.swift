@@ -68,7 +68,8 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
             "PatientName": "", "PatientID": "", "IssuerOfPatientID": "", "PatientBirthDate": "", "NumberOfPatientRelatedStudies": "",
             "NumberOfPatientRelatedSeries": "", "NumberOfPatientRelatedInstances": "",
         ]
-        let image: [String: String] = ["SeriesInstanceUID": "", "SOPInstanceUID": "", "SOPClassUID": "", "InstanceNumber": ""]
+        let image: [String: String] = ["SeriesInstanceUID": "", "SOPInstanceUID": "", "SOPClassUID": "", "InstanceNumber": "",
+                                       "Rows": "", "Columns": ""]
         func with(_ base: [String: String], _ keys: [String: String]) -> [String: String] { base.merging(keys) { $1 } }
         return [
             identifier("STUDY", study),
@@ -414,5 +415,98 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
         XCTAssertEqual(entries.count, indexed + sent)
         // 80 MiB of instances sent: received a few at a time, not all held.
         XCTAssertLessThan(growth, 400 << 20, "\(growth >> 20) MiB")
+    }
+
+    /// Instances of three classes, stored: Rows, Columns and Bits Allocated as the instance has them (US).
+    static func storeImages(in archive: DICOMArchive) async throws {
+        for number in 1...3 {
+            let dataSet = DataSet()
+            for (keyword, value) in [
+                ("SOPClassUID", "1.2.840.10008.5.1.4.1.1.7"), ("SOPInstanceUID", "2.25.502.1.\(number)"),
+                ("StudyInstanceUID", "2.25.502"), ("SeriesInstanceUID", "2.25.502.1"), ("PatientID", "P502"),
+                ("Modality", "OT"), ("InstanceNumber", "\(number)"),
+            ] { _ = dataSet.set(value: value, forTagName: keyword) }
+            for (keyword, value) in [("Rows", UInt16(64 * number)), ("Columns", UInt16(32)), ("BitsAllocated", UInt16(16))] {
+                _ = dataSet.set(value: value, forTagName: keyword)
+            }
+            _ = dataSet.set(value: Data(count: 64 * number * 32 * 2), forTagName: "PixelData")
+            dataSet.element(forTagName: "PixelData")?.vr = .OW
+            let item = try DICOMRetrieveItem(dataSet: dataSet)
+            try await archive.store(DICOMReceivedInstance(
+                sopClassUID: item.sopClassUID, sopInstanceUID: item.sopInstanceUID, transferSyntaxUID: item.transferSyntaxUID,
+                payload: item.payload, moveOriginatorAETitle: nil, moveOriginatorMessageID: nil, sourceAETitle: ""))
+        }
+    }
+
+    /// QIDO-RS returns the binary numeric attributes of instances (Rows, Columns, Bits Allocated), as
+    /// numbers, from an archive in SQLite as from one in memory (#502).
+    func testSearchReturnsBinaryNumericAttributes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dcmswift-502-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("m"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("s"), withIntermediateDirectories: true)
+        let path = Self.temporaryPath()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            Self.remove(path)
+        }
+        let memory = DICOMArchive(directory: directory.appendingPathComponent("m"))
+        let sqlite = DICOMArchive(index: try DICOMSQLiteArchiveIndex(path: path),
+                                  store: DICOMFileInstanceStore(directory: directory.appendingPathComponent("s")))
+        var bodies: [Data] = []
+        for archive in [memory, sqlite] {
+            try await Self.storeImages(in: archive)
+            let services = DICOMArchiveServices(archive: archive)
+            let origin = DICOMwebOriginServer(configuration: .init(basePath: "/dicomweb"), search: services)
+            var headers = DICOMwebMultipart.Headers()
+            headers["Accept"] = "application/dicom+json"
+            let response = await origin.respond(
+                to: DICOMwebHTTPRequest(method: "GET", target: "/dicomweb/studies/2.25.502/instances?includefield=Rows,Columns,BitsAllocated",
+                                        headers: headers, body: Data()), origin: "http://localhost")
+            let body = try await response.collectBody()
+            XCTAssertEqual(response.status, 200, String(decoding: body, as: UTF8.self))
+            let matches = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [[String: Any]])
+            XCTAssertEqual(matches.count, 3)
+            let rows = matches.compactMap { (($0["00280010"] as? [String: Any])?["Value"] as? [NSNumber])?.first?.intValue }.sorted()
+            XCTAssertEqual(rows, [64, 128, 192])
+            for match in matches {
+                XCTAssertEqual((match["00280011"] as? [String: Any])?["vr"] as? String, "US")
+                XCTAssertEqual(((match["00280011"] as? [String: Any])?["Value"] as? [NSNumber])?.first?.intValue, 32)
+                XCTAssertEqual(((match["00280100"] as? [String: Any])?["Value"] as? [NSNumber])?.first?.intValue, 16)
+            }
+            let canonical = try JSONSerialization.data(withJSONObject: matches.map { $0.filter { $0.key != "00081190" } }, options: [.sortedKeys])
+            bodies.append(canonical)
+        }
+        XCTAssertEqual(bodies[0], bodies[1], "same answer from memory and from SQLite")
+    }
+
+    /// The entries of an archive indexed before binary numeric Values were are read again once.
+    func testUpgradeIndexReadsOlderEntriesAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dcmswift-502u-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = Self.temporaryPath()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            Self.remove(path)
+        }
+        let index = try DICOMSQLiteArchiveIndex(path: path)
+        let archive = DICOMArchive(index: index, store: DICOMFileInstanceStore(directory: directory))
+        try await Self.storeImages(in: archive)
+        // As an earlier version wrote them: no Rows, Columns, Bits Allocated, no version; a metadata of the application.
+        for var document in try await index.documents(in: .instances, matching: DICOMQuery(conditions: [])) {
+            for tag in ["00280010", "00280011", "00280100"] { document.attributes[tag] = nil }
+            document.metadata["recordVersion"] = nil
+            document.metadata["application"] = "kept"
+            try await index.save(document, in: .instances)
+        }
+        let upgraded = try await archive.upgradeIndex()
+        XCTAssertEqual(upgraded, 3)
+        let records = try await archive.match(Self.identifier("IMAGE", ["StudyInstanceUID": "2.25.502"]), level: "IMAGE").joined()
+        XCTAssertEqual(records.compactMap { $0.attributes["Rows"] }.sorted(), ["128", "192", "64"])
+        for document in try await index.documents(in: .instances, matching: DICOMQuery(conditions: [])) {
+            XCTAssertEqual(document.metadata["application"], "kept")
+            XCTAssertEqual(document.metadata["recordVersion"], DICOMArchive.recordVersion)
+        }
+        let again = try await archive.upgradeIndex()
+        XCTAssertEqual(again, 0)
     }
 }
