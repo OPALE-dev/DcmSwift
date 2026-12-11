@@ -248,14 +248,15 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
-    public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) throws {
-        try save([document], in: collection)
+    public func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws {
+        try await save([document], in: collection)
     }
 
     /// Saves the documents in one transaction: one commit for all of them,
     /// an application that indexes the instances of a busy server pays it once
-    /// for many.
-    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) throws {
+    /// for many. Asynchronous, as the requirement it implements: a synchronous
+    /// method would lose to the protocol's default in a call on this type.
+    public func save(_ documents: [DICOMArchiveDocument], in collection: DICOMArchiveCollection) async throws {
         guard !documents.isEmpty else { return }
         try indexValuesIfNeeded()
         let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
@@ -320,7 +321,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     /// Removes the documents in one transaction, by one statement per thousand identifiers: their
     /// UIDs and values go with them.
     @discardableResult
-    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) throws -> Int {
+    public func delete(_ ids: [String], from collection: DICOMArchiveCollection) async throws -> Int {
         guard !ids.isEmpty else { return 0 }
         // The identifiers as one JSON array: no limit of bound variables, one statement prepared.
         let statement = try prepare("DELETE FROM archive_documents WHERE collection=? AND id IN (SELECT value FROM json_each(?))")
@@ -436,7 +437,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     }
 
     public func documents(in collection: DICOMArchiveCollection, metadata key: String,
-                          oneOf values: Set<String>) throws -> [DICOMArchiveDocument] {
+                          oneOf values: Set<String>) async throws -> [DICOMArchiveDocument] {
         guard !values.isEmpty else { return [] }
         // Read in SQLite, without decoding the documents that do not match.
         let path = "$.\"" + key.replacingOccurrences(of: "\"", with: "\\\"") + "\""
