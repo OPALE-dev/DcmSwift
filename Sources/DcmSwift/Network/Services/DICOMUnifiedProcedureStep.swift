@@ -379,7 +379,12 @@ public actor DICOMUnifiedProcedureStepService: DICOMNormalizedService, DICOMQuer
 
     /// N-ACTION 3/4/5, persisted in the archive index. A global subscription
     /// uses the well-known UID; a specific one uses the UPS SOP Instance UID.
+    /// Serialized with ``deleteFinal(_:)``: a Deletion Lock taken meanwhile is seen.
     func subscription(_ uid: String, action: UInt16, object: [String: Any]) async throws -> DICOMNormalizedResponse {
+        try await exclusively { try await self.changeSubscription(uid, action: action, object: object) }
+    }
+
+    private func changeSubscription(_ uid: String, action: UInt16, object: [String: Any]) async throws -> DICOMNormalizedResponse {
         guard let ae = Self.value(object, Tag.receivingAE), !ae.isEmpty else { return Self.reply(0x0121) }
         let filtered = uid == DICOMSOPClass.upsFilteredGlobalSubscription
         let global = uid == DICOMSOPClass.upsGlobalSubscription || filtered
@@ -432,6 +437,79 @@ public actor DICOMUnifiedProcedureStepService: DICOMNormalizedService, DICOMQuer
             }
         } else { return DICOMNormalizedResponse(status: .noSuchActionType) }
         return DICOMNormalizedResponse(status: .success)
+    }
+
+    /// What ``deleteFinal(_:)`` did with the work items it was given.
+    public struct FinalDeletion: Sendable, Equatable {
+        /// The work items removed, with their subscriptions.
+        public var deleted: [String] = []
+        /// The work items kept because a subscriber holds a Deletion Lock on them.
+        public var locked: [String] = []
+
+        public init(deleted: [String] = [], locked: [String] = []) {
+            self.deleted = deleted
+            self.locked = locked
+        }
+    }
+
+    /// Removes the work items among `uids` that are COMPLETED or CANCELED and that no subscriber
+    /// holds by a Deletion Lock (0074,1230), then their subscriptions: PS3.4 CC.2.3.2, « the SCP
+    /// will retain COMPLETED or CANCELED UPS Instances until all deletion locks have been
+    /// released ». A work item is locked when one of its subscriptions has Deletion Lock TRUE, or
+    /// when the AE of one of them holds a global subscription, filtered or not, with Deletion Lock
+    /// TRUE: a global subscription keeps an earlier specific one as it was. Work items scheduled,
+    /// in progress or unknown are left alone. Serialized with the subscriptions this service
+    /// records, so that a lock taken while it runs keeps its work item; an index shared with
+    /// another process is not.
+    /// - Parameter uids: The SOP Instance UIDs of the work items to remove.
+    /// - Returns: The work items removed, and those kept by a lock, in the order of `uids`.
+    public func deleteFinal(_ uids: [String]) async throws -> FinalDeletion {
+        try await exclusively {
+            var final: [String] = []
+            for uid in uids where !final.contains(uid) {
+                guard let document = try await self.index.document(uid, in: .unifiedProcedureSteps) else { continue }
+                if ["COMPLETED", "CANCELED"].contains(Self.value(document.attributes, Tag.state)) { final.append(uid) }
+            }
+            guard !final.isEmpty else { return FinalDeletion() }
+            let subscriptions = try await self.index.documents(in: .unifiedProcedureStepSubscriptions, metadata: "uid", oneOf: Set(final))
+            let globalLocks = try await self.index.documents(in: .unifiedProcedureStepSubscriptions, metadata: "uid",
+                oneOf: [DICOMSOPClass.upsGlobalSubscription, DICOMSOPClass.upsFilteredGlobalSubscription])
+            let lockingAEs = Set(globalLocks.filter { $0.metadata["lock"] == "TRUE" }.compactMap { $0.metadata["ae"] })
+            let locked = Set(subscriptions.filter { $0.metadata["lock"] == "TRUE" || lockingAEs.contains($0.metadata["ae"] ?? "") }
+                .compactMap { $0.metadata["uid"] })
+            var outcome = FinalDeletion()
+            for uid in final { if locked.contains(uid) { outcome.locked.append(uid) } else { outcome.deleted.append(uid) } }
+            guard !outcome.deleted.isEmpty else { return outcome }
+            // The work items first: a failure in between leaves subscriptions without their item,
+            // never an item without the subscriptions that announced it.
+            _ = try await self.index.delete(outcome.deleted, from: .unifiedProcedureSteps)
+            let gone = Set(outcome.deleted)
+            _ = try await self.index.delete(subscriptions.filter { gone.contains($0.metadata["uid"] ?? "") }.map(\.id),
+                                            from: .unifiedProcedureStepSubscriptions)
+            return outcome
+        }
+    }
+
+    /// Whether an operation that must not interleave with another runs: the subscriptions and
+    /// the deletions, whose reads and writes of the index are several suspension points.
+    private var isExclusive = false
+    private var waitingExclusive: [CheckedContinuation<Void, Never>] = []
+
+    /// How many exclusive operations wait for their turn.
+    var exclusiveWaiting: Int { waitingExclusive.count }
+
+    /// Runs `body` alone among the exclusive operations of this service, in their order of arrival.
+    private func exclusively<T>(_ body: () async throws -> T) async throws -> T {
+        if isExclusive {
+            await withCheckedContinuation { waitingExclusive.append($0) }
+        } else {
+            isExclusive = true
+        }
+        // Handed over to the next waiting operation, if any, without releasing it in between.
+        defer {
+            if waitingExclusive.isEmpty { isExclusive = false } else { waitingExclusive.removeFirst().resume() }
+        }
+        return try await body()
     }
 
     private func subscribeSpecific(ae: String, uid: String, lock: Bool, object: [String: Any],

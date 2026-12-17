@@ -426,10 +426,161 @@ final class DcmSwiftUPSTests: XCTestCase {
         XCTAssertEqual(Array(finalEvents.suffix(3)), [2, 1, 1])
     }
 
+    // MARK: - Deletion of final work items (rw/dicomix#532)
+
+    private func stored(_ index: DICOMArchiveIndex, _ uid: String, _ state: String) async throws {
+        try await index.save(DICOMArchiveDocument(id: uid, attributes: ["00741000": value("CS", state)]), in: .unifiedProcedureSteps)
+    }
+
+    private func subscribe(_ service: DICOMUnifiedProcedureStepService, _ uid: String, ae: String = "WATCHER",
+                           lock: Bool) async throws -> DICOMNormalizedResponse {
+        try await service.subscription(uid, action: 3, object: ["00741234": value("AE", ae),
+                                                                "00741230": value("CS", lock ? "TRUE" : "FALSE")])
+    }
+
+    func testDeleteFinalKeepsLockedAndUnendedWorkItems() async throws {
+        let index = DICOMMemoryArchiveIndex()
+        let service = DICOMUnifiedProcedureStepService(index: index)
+        try await stored(index, "1", "COMPLETED")
+        try await stored(index, "2", "CANCELED")
+        try await stored(index, "3", "SCHEDULED")
+        try await stored(index, "4", "IN PROGRESS")
+        try await stored(index, "5", "CANCELED")
+        assertStatus(try await subscribe(service, "2", lock: true), 0)
+        assertStatus(try await subscribe(service, "5", ae: "OTHER", lock: false), 0)
+        let outcome = try await service.deleteFinal(["1", "2", "3", "4", "5", "6", "1"])
+        XCTAssertEqual(outcome, .init(deleted: ["1", "5"], locked: ["2"]))
+        for uid in ["1", "5"] {
+            let document = await index.document(uid, in: .unifiedProcedureSteps)
+            XCTAssertNil(document)
+        }
+        for uid in ["2", "3", "4"] {
+            let document = await index.document(uid, in: .unifiedProcedureSteps)
+            XCTAssertNotNil(document)
+        }
+        let subscriptions = await index.documents(in: .unifiedProcedureStepSubscriptions, matching: DICOMQuery(conditions: []))
+        XCTAssertEqual(subscriptions.map(\.id), ["WATCHER|2"], "the subscriptions of the removed item go with it")
+    }
+
+    /// A global subscription with a lock keeps the earlier specific one at FALSE: its lock holds the item.
+    func testGlobalLockOfTheSameAEKeepsAnUnlockedSpecificSubscription() async throws {
+        let index = DICOMMemoryArchiveIndex()
+        let service = DICOMUnifiedProcedureStepService(index: index)
+        try await stored(index, uid, "COMPLETED")
+        assertStatus(try await subscribe(service, uid, lock: false), 0)
+        for global in [DICOMSOPClass.upsGlobalSubscription, DICOMSOPClass.upsFilteredGlobalSubscription] {
+            var object = ["00741234": value("AE", "WATCHER"), "00741230": value("CS", "TRUE")]
+            if global == DICOMSOPClass.upsFilteredGlobalSubscription { object["00741200"] = value("CS", "HIGH") }
+            assertStatus(try await service.subscription(global, action: 3, object: object), 0)
+            let specific = await index.document("WATCHER|" + uid, in: .unifiedProcedureStepSubscriptions)
+            XCTAssertEqual(specific?.metadata["lock"], "FALSE")
+            let outcome = try await service.deleteFinal([uid])
+            XCTAssertEqual(outcome, .init(locked: [uid]))
+        }
+        // Another AE's global lock, whose filter left the item out, does not hold it.
+        assertStatus(try await service.subscription(DICOMSOPClass.upsGlobalSubscription, action: 5,
+                                                    object: ["00741234": value("AE", "WATCHER")]), 0)
+        assertStatus(try await service.subscription(DICOMSOPClass.upsFilteredGlobalSubscription, action: 3,
+                                                    object: ["00741234": value("AE", "OTHER"), "00741230": value("CS", "TRUE"),
+                                                             "00741200": value("CS", "HIGH")]), 0)
+        let outcome = try await service.deleteFinal([uid])
+        XCTAssertEqual(outcome, .init(deleted: [uid]))
+    }
+
+    /// A lock recorded while a deletion reads the item waits for it, and the reverse: the item is
+    /// never removed under a lock, nor a subscription left without its item.
+    func testDeletionAndLockDoNotInterleave() async throws {
+        // The lock first: the deletion waits for it and keeps the item.
+        let first = GatedArchiveIndex()
+        let firstService = DICOMUnifiedProcedureStepService(index: first)
+        try await stored(first, uid, "COMPLETED")
+        await first.gate.arm()
+        let subscribing = Task { try await self.subscribe(firstService, self.uid, lock: true) }
+        await first.gate.entered()
+        let deleting = Task { try await firstService.deleteFinal([self.uid]) }
+        while await firstService.exclusiveWaiting == 0 { await Task.yield() }
+        await first.gate.release()
+        assertStatus(try await subscribing.value, 0)
+        let kept = try await deleting.value
+        XCTAssertEqual(kept, .init(locked: [uid]))
+        let remaining = await first.base.document(uid, in: .unifiedProcedureSteps)
+        XCTAssertNotNil(remaining)
+
+        // The deletion first: the lock waits for it and finds no item.
+        let second = GatedArchiveIndex()
+        let secondService = DICOMUnifiedProcedureStepService(index: second)
+        try await stored(second, uid, "COMPLETED")
+        await second.gate.arm()
+        let deletion = Task { try await secondService.deleteFinal([self.uid]) }
+        await second.gate.entered()
+        let subscription = Task { try await self.subscribe(secondService, self.uid, lock: true) }
+        while await secondService.exclusiveWaiting == 0 { await Task.yield() }
+        await second.gate.release()
+        let removed = try await deletion.value
+        XCTAssertEqual(removed, .init(deleted: [uid]))
+        assertStatus(try await subscription.value, 0xC307)
+        let orphans = await second.base.documents(in: .unifiedProcedureStepSubscriptions, matching: DICOMQuery(conditions: []))
+        XCTAssertTrue(orphans.isEmpty)
+    }
+
 }
 
 
 private actor UPSReports {
     var types: [UInt16] = []
     func record(_ ae: String, _ uid: String, _ type: UInt16, _ data: DataSet) { types.append(type) }
+}
+
+/// Holds the first read of a work item, once armed, until released.
+private actor Gate {
+    private var armed = false
+    private var isHeld = false
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var reached: CheckedContinuation<Void, Never>?
+
+    func arm() { armed = true }
+
+    func pass() async {
+        guard armed else { return }
+        armed = false
+        isHeld = true
+        reached?.resume()
+        reached = nil
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func entered() async {
+        if isHeld { return }
+        await withCheckedContinuation { reached = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+/// A memory index whose first read of a work item stops at its gate, once armed.
+private struct GatedArchiveIndex: DICOMArchiveIndex {
+    let base = DICOMMemoryArchiveIndex()
+    let gate = Gate()
+    func insert(_ document: DICOMArchiveDocument, into collection: DICOMArchiveCollection) async throws {
+        try await base.insert(document, into: collection)
+    }
+    func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws {
+        await base.save(document, in: collection)
+    }
+    func replace(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws -> Int {
+        try await base.replace(document, in: collection)
+    }
+    func document(_ id: String, in collection: DICOMArchiveCollection) async throws -> DICOMArchiveDocument? {
+        if collection == .unifiedProcedureSteps { await gate.pass() }
+        return await base.document(id, in: collection)
+    }
+    func delete(_ id: String, from collection: DICOMArchiveCollection) async throws -> Bool {
+        await base.delete(id, from: collection)
+    }
+    func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery) async throws -> [DICOMArchiveDocument] {
+        await base.documents(in: collection, matching: query)
+    }
 }
