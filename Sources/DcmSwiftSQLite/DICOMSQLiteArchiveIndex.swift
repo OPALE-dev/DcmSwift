@@ -2,10 +2,18 @@ import CSQLite
 import DcmSwift
 import Foundation
 
+/// The connection and the statements kept prepared on it. Used only from the
+/// isolation of its index (an actor): the statements are finalized before the
+/// connection is closed, which `sqlite3_close` requires.
 private final class SQLiteConnection: @unchecked Sendable {
     let handle: OpaquePointer
+    /// The statements prepared, by their SQL, ready to run again.
+    var statements: [String: OpaquePointer] = [:]
     init(_ handle: OpaquePointer) { self.handle = handle }
-    deinit { sqlite3_close(handle) }
+    deinit {
+        for statement in statements.values { sqlite3_finalize(statement) }
+        sqlite3_close(handle)
+    }
 }
 
 /// A standalone SQLite archive index. It keeps one JSON document per
@@ -89,14 +97,16 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     private func indexValuesIfNeeded() throws {
         guard !valuesChecked else { return }
         valuesChecked = true
-        let read = try prepare("SELECT value FROM archive_meta WHERE key='values_version'")
-        let current = try step(read) == SQLITE_ROW ? sqlite3_column_text(read, 0).map { String(cString: $0) } : nil
-        sqlite3_finalize(read)
+        let current: String? = try {
+            let read = try prepare("SELECT value FROM archive_meta WHERE key='values_version'")
+            defer { release(read) }
+            return try step(read) == SQLITE_ROW ? sqlite3_column_text(read, 0).map { String(cString: $0) } : nil
+        }()
         guard current != Self.valuesVersion else { return }
         try transaction {
             try Self.execute(db, "DELETE FROM archive_values")
             let all = try prepare("SELECT id,version,attributes,metadata,collection FROM archive_documents")
-            defer { sqlite3_finalize(all) }
+            defer { release(all) }
             while try step(all) == SQLITE_ROW {
                 let document = try decode(all)
                 guard let collection = sqlite3_column_text(all, 4).map({ String(cString: $0) }) else { continue }
@@ -110,13 +120,13 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     private func writeValues(_ document: DICOMArchiveDocument, collection: DICOMArchiveCollection, replacing: Bool = true) throws {
         if replacing {
             let remove = try prepare("DELETE FROM archive_values WHERE collection=? AND id=?")
-            defer { sqlite3_finalize(remove) }
+            defer { release(remove) }
             try bind(collection.rawValue, to: remove, at: 1)
             try bind(document.id, to: remove, at: 2)
             _ = try step(remove)
         }
         let insert = try prepare("INSERT INTO archive_values(collection,id,tag,value,moment) VALUES(?,?,?,?,?)")
-        defer { sqlite3_finalize(insert) }
+        defer { release(insert) }
         func add(_ tag: String, value: String?, moment: Int?) throws {
             sqlite3_reset(insert)
             sqlite3_clear_bindings(insert)
@@ -185,12 +195,46 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
     }
 
+    /// The most statements kept prepared: past it, those kept are finalized and the cache starts again.
+    static let keptStatements = 128
+    /// The longest SQL of a statement kept, in bytes.
+    static let keptStatementLength = 4_096
+
+    /// The number of statements kept prepared, for the tests.
+    var preparedStatementCount: Int { connection.statements.count }
+
+    /// A statement for `sql`, taken from those kept, or prepared: given back by `release`, which
+    /// resets it and keeps it for the next call. The actor runs one method at a time, with no
+    /// suspension between the two; a statement run inside another of the same SQL is prepared apart.
     private func prepare(_ sql: String) throws -> OpaquePointer {
+        if let kept = connection.statements.removeValue(forKey: sql) { return kept }
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+        guard sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &statement, nil) == SQLITE_OK,
+              let statement else {
             throw SQLiteArchiveError(String(cString: sqlite3_errmsg(db)))
         }
         return statement
+    }
+
+    /// Resets a statement from `prepare` and keeps it, unless one of its SQL is kept already.
+    private func release(_ statement: OpaquePointer) {
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        guard let text = sqlite3_sql(statement) else {
+            sqlite3_finalize(statement)
+            return
+        }
+        let sql = String(cString: text)
+        // A statement for a long list of values is seldom run again with as many.
+        guard sql.utf8.count <= Self.keptStatementLength, connection.statements[sql] == nil else {
+            sqlite3_finalize(statement)
+            return
+        }
+        if connection.statements.count >= Self.keptStatements {
+            for kept in connection.statements.values { sqlite3_finalize(kept) }
+            connection.statements.removeAll()
+        }
+        connection.statements[sql] = statement
     }
 
     private func bind(_ text: String, to statement: OpaquePointer, at position: Int32) throws {
@@ -238,12 +282,12 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 
     private func writeUIDs(_ document: DICOMArchiveDocument, collection: DICOMArchiveCollection) throws {
         let remove = try prepare("DELETE FROM archive_uids WHERE collection=? AND id=?")
-        defer { sqlite3_finalize(remove) }
+        defer { release(remove) }
         try bind(collection.rawValue, to: remove, at: 1)
         try bind(document.id, to: remove, at: 2)
         _ = try step(remove)
         let insert = try prepare("INSERT INTO archive_uids(collection,id,tag,value,rank) VALUES(?,?,?,?,?)")
-        defer { sqlite3_finalize(insert) }
+        defer { release(insert) }
         for (tag, raw) in document.attributes.sorted(by: { $0.key < $1.key }) {
             guard let item = raw as? [String: Any], item["vr"] as? String == "UI",
                   let values = item["Value"] as? [String] else { continue }
@@ -265,7 +309,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         try transaction {
             let (attributes, metadata) = try encode(document)
             let statement = try prepare("INSERT OR IGNORE INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?)")
-            defer { sqlite3_finalize(statement) }
+            defer { release(statement) }
             try bind(collection.rawValue, to: statement, at: 1)
             try bind(document.id, to: statement, at: 2)
             try bind(attributes, to: statement, at: 3)
@@ -289,7 +333,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         guard !documents.isEmpty else { return }
         try indexValuesIfNeeded()
         let statement = try prepare("INSERT INTO archive_documents(collection,id,version,attributes,metadata) VALUES(?,?,1,?,?) ON CONFLICT(collection,id) DO UPDATE SET version=version+1, attributes=excluded.attributes, metadata=excluded.metadata")
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try transaction {
             for document in documents {
                 let (attributes, metadata) = try encode(document)
@@ -312,7 +356,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         return try transaction {
             let (attributes, metadata) = try encode(document)
             let statement = try prepare("UPDATE archive_documents SET version=version+1, attributes=?, metadata=? WHERE collection=? AND id=? AND version=?")
-            defer { sqlite3_finalize(statement) }
+            defer { release(statement) }
             try bind(attributes, to: statement, at: 1)
             try bind(metadata, to: statement, at: 2)
             try bind(collection.rawValue, to: statement, at: 3)
@@ -331,7 +375,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 
     public func document(_ id: String, in collection: DICOMArchiveCollection) throws -> DICOMArchiveDocument? {
         let statement = try prepare("SELECT id,version,attributes,metadata FROM archive_documents WHERE collection=? AND id=?")
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try bind(collection.rawValue, to: statement, at: 1)
         try bind(id, to: statement, at: 2)
         return try step(statement) == SQLITE_ROW ? try decode(statement) : nil
@@ -340,7 +384,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     @discardableResult
     public func delete(_ id: String, from collection: DICOMArchiveCollection) throws -> Bool {
         let statement = try prepare("DELETE FROM archive_documents WHERE collection=? AND id=?")
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try bind(collection.rawValue, to: statement, at: 1)
         try bind(id, to: statement, at: 2)
         _ = try step(statement)
@@ -354,7 +398,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         guard !ids.isEmpty else { return 0 }
         // The identifiers as one JSON array: no limit of bound variables, one statement prepared.
         let statement = try prepare("DELETE FROM archive_documents WHERE collection=? AND id IN (SELECT value FROM json_each(?))")
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         return try transaction {
             var removed = 0
             var start = ids.startIndex
@@ -396,7 +440,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         }
         sql += " ORDER BY d.id"
         let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try bind(collection.rawValue, to: statement, at: 1)
         var position: Int32 = 2
         for (tag, values) in constraints {
@@ -466,7 +510,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         let entities = "FROM archive_uids g WHERE g.collection=?1 AND g.tag=?2 AND g.value IN (SELECT value FROM json_each(?3))"
         func rows(_ sql: String, _ row: (OpaquePointer) -> Void) throws {
             let statement = try prepare(sql)
-            defer { sqlite3_finalize(statement) }
+            defer { release(statement) }
             try bind(collection.rawValue, to: statement, at: 1)
             try bind(tag, to: statement, at: 2)
             try bind(list, to: statement, at: 3)
@@ -514,7 +558,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         guard order == Self.rankedMetadata else { return nil }
         // One value each: an entity is then what grouping the documents by `tag` would give.
         let check = try prepare("SELECT 1 FROM archive_documents d WHERE d.collection=?1 AND (SELECT count(*) FROM archive_uids u WHERE u.collection=?1 AND u.id=d.id AND u.tag=?2)<>1 LIMIT 1")
-        defer { sqlite3_finalize(check) }
+        defer { release(check) }
         for key in [tag] + uids.keys.sorted() {
             sqlite3_reset(check)
             sqlite3_clear_bindings(check)
@@ -531,14 +575,19 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         let from = " FROM archive_uids e" + joins + " WHERE e.collection=? AND e.tag=?"
         func statement(_ sql: String) throws -> OpaquePointer {
             let statement = try prepare(sql)
-            for (offset, text) in texts.enumerated() { try bind(text, to: statement, at: Int32(offset + 1)) }
+            do {
+                for (offset, text) in texts.enumerated() { try bind(text, to: statement, at: Int32(offset + 1)) }
+            } catch {
+                release(statement)
+                throw error
+            }
             return statement
         }
         let counting = try statement("SELECT count(DISTINCT e.value)" + from)
-        defer { sqlite3_finalize(counting) }
+        defer { release(counting) }
         let total = try step(counting) == SQLITE_ROW ? Int(sqlite3_column_int64(counting, 0)) : 0
         let listing = try statement("SELECT e.value, min(e.rank) AS first" + from + " GROUP BY e.value ORDER BY first, e.value LIMIT ? OFFSET ?")
-        defer { sqlite3_finalize(listing) }
+        defer { release(listing) }
         let start = min(range.lowerBound, total)
         sqlite3_bind_int64(listing, Int32(texts.count + 1), range.upperBound >= total ? -1 : Int64(range.upperBound - start))
         sqlite3_bind_int64(listing, Int32(texts.count + 2), Int64(start))
@@ -554,7 +603,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     public func identifiers(in collection: DICOMArchiveCollection, metadata key: String) throws -> [String: String] {
         let path = "$.\"" + key.replacingOccurrences(of: "\"", with: "\\\"") + "\""
         let statement = try prepare("SELECT id, json_extract(CAST(metadata AS TEXT), ?) FROM archive_documents WHERE collection=?")
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try bind(path, to: statement, at: 1)
         try bind(collection.rawValue, to: statement, at: 2)
         var found: [String: String] = [:]
@@ -573,7 +622,7 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         let sql = "SELECT id,version,attributes,metadata FROM archive_documents WHERE collection=? AND json_extract(CAST(metadata AS TEXT), ?) IN ("
             + Array(repeating: "?", count: values.count).joined(separator: ",") + ") ORDER BY id"
         let statement = try prepare(sql)
-        defer { sqlite3_finalize(statement) }
+        defer { release(statement) }
         try bind(collection.rawValue, to: statement, at: 1)
         try bind(path, to: statement, at: 2)
         var position: Int32 = 3

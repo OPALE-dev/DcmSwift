@@ -1,7 +1,7 @@
 import CSQLite
 @testable import DcmSwift
 import DcmSwiftArchiveConformance
-import DcmSwiftSQLite
+@testable import DcmSwiftSQLite
 import Foundation
 import XCTest
 
@@ -332,5 +332,73 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         let moved = try await index.identifiers(in: .instances, metadata: "location")
         XCTAssertEqual(moved[uids[0]], "/moved.dcm")
         XCTAssertEqual(moved.count, 5_000)
+    }
+
+    /// The statements are prepared once and run again (rw/dicomix#301): the same query does not add
+    /// one, the cache stays under its limit, a long list of values is not kept, and an index released
+    /// with its statements kept opens again.
+    func testKeepsItsStatementsPrepared() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-sqlite-\(UUID().uuidString).db").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        do {
+            let index = try DICOMSQLiteArchiveIndex(path: path)
+            let uids = (0..<300).map { "2.25.11.\($0)" }
+            try await index.save(uids.map { uid in
+                DICOMArchiveDocument(id: uid, attributes: [
+                    "00080018": ["vr": "UI", "Value": [uid]],
+                    "00100010": ["vr": "PN", "Value": [["Alphabetic": "DOE^\(uid.suffix(1))"]]],
+                ], metadata: ["location": "/\(uid).dcm"])
+            }, in: .instances)
+            let byName = DICOMQuery(identifier: ["00100010": ["vr": "PN", "Value": [["Alphabetic": "DOE^7*"]]]])
+            let first = try await index.documents(in: .instances, matching: byName).map(\.id)
+            let kept = await index.preparedStatementCount
+            for _ in 0..<5 {
+                let again = try await index.documents(in: .instances, matching: byName).map(\.id)
+                XCTAssertEqual(again, first)
+            }
+            let keptAfter = await index.preparedStatementCount
+            XCTAssertEqual(keptAfter, kept, "the same query prepares no other statement")
+            XCTAssertEqual(first.count, 30)
+
+            // Lists of every length: as many statements as lengths, the cache bounded.
+            for length in 1...200 {
+                let found = try await index.documents(in: .instances, matching: DICOMQuery(identifier: [
+                    "00080018": ["vr": "UI", "Value": Array(uids.prefix(length))],
+                ]))
+                XCTAssertEqual(found.count, length)
+                let count = await index.preparedStatementCount
+                XCTAssertLessThanOrEqual(count, DICOMSQLiteArchiveIndex.keptStatements)
+            }
+            // A statement longer than those kept is finalized after use.
+            let before = await index.preparedStatementCount
+            let long = try await index.documents(in: .instances, matching: DICOMQuery(identifier: [
+                "00080018": ["vr": "UI", "Value": uids + (0..<2_000).map { "2.25.12.\($0)" }],
+            ]))
+            XCTAssertEqual(long.count, 300)
+            let after = await index.preparedStatementCount
+            XCTAssertEqual(after, before)
+
+            // Writes and a failed replace leave the statements reusable.
+            let read = try await index.document(uids[0], in: .instances)
+            var stale = try XCTUnwrap(read)
+            stale.metadata["location"] = "/a.dcm"
+            _ = try await index.replace(stale, in: .instances)
+            do {
+                _ = try await index.replace(stale, in: .instances)
+                XCTFail("stale version was accepted")
+            } catch DICOMArchiveError.conflict {}
+            let deleted = try await index.delete(uids[1], from: .instances)
+            XCTAssertTrue(deleted)
+            let remaining = try await index.identifiers(in: .instances, metadata: "location")
+            XCTAssertEqual(remaining.count, 299)
+            XCTAssertEqual(remaining[uids[0]], "/a.dcm")
+        }
+        // Released with its statements kept: opened again, its documents are there.
+        let reopened = try DICOMSQLiteArchiveIndex(path: path)
+        let stored = try await reopened.identifiers(in: .instances, metadata: "location")
+        XCTAssertEqual(stored.count, 299)
     }
 }
