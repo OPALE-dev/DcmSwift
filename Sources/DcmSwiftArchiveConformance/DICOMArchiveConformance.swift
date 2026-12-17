@@ -24,6 +24,7 @@ public enum DICOMArchiveConformance {
         try await queries(makeIndex())
         try await metadataLookup(makeIndex())
         try await summaries(makeIndex())
+        try await pages(makeIndex())
     }
 
     static func expect(_ condition: Bool, _ message: @autoclosure () -> String) throws {
@@ -277,6 +278,55 @@ public enum DICOMArchiveConformance {
                 return ((document.attributes["00100020"] as? [String: Any])?["Value"] as? [Any])?.first as? String
             }.sorted()
             try expect(found == expected, "query \"\(name)\" found \(found), expected \(expected)")
+        }
+    }
+
+    /// `documents(in:matching:after:limit:)` reads, page after page, the documents of
+    /// `documents(in:matching:)` in the order of their identifiers: none twice, none missed,
+    /// the last page partial, the other collections left alone.
+    static func pages(_ index: DICOMArchiveIndex) async throws {
+        let collection = DICOMArchiveCollection.unifiedProcedureSteps
+        // Identifiers whose order by bytes differs from the order of numbers, and from Unicode's.
+        let ids = (0..<11).map { "1.2.826.0.1.3680043.2.1125.\($0)" } + ["é", "z", "Z", "a b"]
+        for id in ids.reversed() { try await index.save(DICOMArchiveDocument(id: id, attributes: [:]), in: collection) }
+        try await index.save(DICOMArchiveDocument(id: "other", attributes: [:]), in: .worklist)
+        let all = DICOMQuery(conditions: [])
+        var read: [String] = []
+        var last: String?
+        while true {
+            let page = try await index.documents(in: collection, matching: all, after: last, limit: 4).map(\.id)
+            try expect(page.count <= 4, "a page of 4 holds \(page.count) documents")
+            guard let end = page.last else { break }
+            read += page
+            last = end
+        }
+        let sorted = ids.sorted(by: DICOMArchiveDocument.identifierPrecedes)
+        try expect(read == sorted, "the pages read \(read), expected \(sorted)")
+        try expect(try await index.documents(in: collection, matching: all, after: sorted[12], limit: 4).map(\.id)
+                   == Array(sorted[13...]), "the last page is partial")
+        try expect(try await index.documents(in: collection, matching: all, after: nil, limit: 0).isEmpty, "a page of none")
+        try expect(try await index.documents(in: collection, matching: all, after: "1.2.826.0.1.3680043.2.1125.10a", limit: 1)
+                   .map(\.id) == ["1.2.826.0.1.3680043.2.1125.2"], "a page after an identifier that is not stored")
+
+        // A filter: the page keeps the documents that may match, the matcher the others.
+        let matcher = DICOMQueryMatcher.modalityWorklist
+        for (offset, item) in items.enumerated() {
+            try await index.save(DICOMArchiveDocument(id: "item\(offset)", attributes: item), in: .worklist)
+        }
+        for (name, identifier, expected) in cases {
+            let query = DICOMQuery(identifier: identifier, matcher: matcher)
+            var found: [String] = []
+            var after: String?
+            while true {
+                let page = try await index.documents(in: .worklist, matching: query, after: after, limit: 2)
+                guard let end = page.last else { break }
+                found += page.compactMap { document -> String? in
+                    guard matcher.match(identifier, against: document.attributes) != nil else { return nil }
+                    return ((document.attributes["00100020"] as? [String: Any])?["Value"] as? [Any])?.first as? String
+                }
+                after = end.id
+            }
+            try expect(found == expected, "query \"\(name)\" by pages found \(found), expected \(expected)")
         }
     }
 }

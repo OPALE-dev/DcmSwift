@@ -419,6 +419,21 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
 
     public func documents(in collection: DICOMArchiveCollection,
                           matching query: DICOMQuery) throws -> [DICOMArchiveDocument] {
+        try candidates(in: collection, matching: query, after: nil, limit: nil)
+    }
+
+    /// A page read by the primary key, `(collection,id)`: only the documents of the page are
+    /// decoded, and the page after an identifier is found without reading those before it.
+    public func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery,
+                          after identifier: String?, limit: Int) async throws -> [DICOMArchiveDocument] {
+        guard limit > 0 else { return [] }
+        return try candidates(in: collection, matching: query, after: identifier, limit: limit)
+    }
+
+    /// The documents that may match `query`, by identifier, after `identifier` and at most `limit`
+    /// when they are given.
+    private func candidates(in collection: DICOMArchiveCollection, matching query: DICOMQuery,
+                            after identifier: String?, limit: Int?) throws -> [DICOMArchiveDocument] {
         try indexValuesIfNeeded()
         var sql = "SELECT d.id,d.version,d.attributes,d.metadata FROM archive_documents d WHERE d.collection=?"
         var constraints: [(String, [String])] = []
@@ -438,7 +453,9 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         for clause in narrowing {
             sql += " AND d.id IN (SELECT v.id FROM archive_values v WHERE v.collection=? AND " + clause.sql + ")"
         }
+        if identifier != nil { sql += " AND d.id>?" }
         sql += " ORDER BY d.id"
+        if limit != nil { sql += " LIMIT ?" }
         let statement = try prepare(sql)
         defer { release(statement) }
         try bind(collection.rawValue, to: statement, at: 1)
@@ -455,6 +472,8 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             for text in clause.texts { try bind(text, to: statement, at: position); position += 1 }
             for number in clause.numbers { sqlite3_bind_int64(statement, position, Int64(number)); position += 1 }
         }
+        if let identifier { try bind(identifier, to: statement, at: position); position += 1 }
+        if let limit { sqlite3_bind_int64(statement, position, Int64(limit)) }
         var found: [DICOMArchiveDocument] = []
         while try step(statement) == SQLITE_ROW { found.append(try decode(statement)) }
         return found

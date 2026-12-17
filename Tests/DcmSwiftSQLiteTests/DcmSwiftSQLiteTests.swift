@@ -401,4 +401,89 @@ final class DcmSwiftSQLiteTests: XCTestCase {
         let stored = try await reopened.identifiers(in: .instances, metadata: "location")
         XCTAssertEqual(stored.count, 299)
     }
+
+    /// An index that reads its pages by the protocol's default: the SQLite index, without its own pages.
+    private struct DefaultPages: DICOMArchiveIndex {
+        let base: DICOMSQLiteArchiveIndex
+        func insert(_ document: DICOMArchiveDocument, into collection: DICOMArchiveCollection) async throws {
+            try await base.insert(document, into: collection)
+        }
+        func save(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws {
+            try await base.save(document, in: collection)
+        }
+        func replace(_ document: DICOMArchiveDocument, in collection: DICOMArchiveCollection) async throws -> Int {
+            try await base.replace(document, in: collection)
+        }
+        func document(_ id: String, in collection: DICOMArchiveCollection) async throws -> DICOMArchiveDocument? {
+            try await base.document(id, in: collection)
+        }
+        func delete(_ id: String, from collection: DICOMArchiveCollection) async throws -> Bool {
+            try await base.delete(id, from: collection)
+        }
+        func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery) async throws -> [DICOMArchiveDocument] {
+            try await base.documents(in: collection, matching: query)
+        }
+    }
+
+    /// Every page of `query`, read after the last identifier of the one before.
+    private func pages(_ index: any DICOMArchiveIndex, _ query: DICOMQuery, size: Int) async throws -> [[String]] {
+        var pages: [[String]] = []
+        var last: String?
+        while true {
+            let page = try await index.documents(in: .instances, matching: query, after: last, limit: size).map(\.id)
+            guard let end = page.last else { return pages }
+            pages.append(page)
+            last = end
+        }
+    }
+
+    /// The pages read in SQL are those of the protocol's default (rw/dicomix#531): same documents,
+    /// same order, none in two pages, the last partial, with or without a filter.
+    func testReadsPagesAsTheDefault() async throws {
+        let index = try DICOMSQLiteArchiveIndex(path: ":memory:")
+        let documents = queryDocuments(250)
+        try await index.save(documents, in: .instances)
+        try await index.save(DICOMArchiveDocument(id: "2.25.8.3x", attributes: [:]), in: .worklist)
+        let reference = DefaultPages(base: index)
+        let queries = [DICOMQuery(conditions: [])] + queryKeys.map { DICOMQuery(identifier: $0) }
+        for query in queries {
+            for size in [1, 7, 100, 1_000] {
+                let sql = try await pages(index, query, size: size)
+                let fallback = try await pages(reference, query, size: size)
+                XCTAssertEqual(sql, fallback, "pages of \(size)")
+                let read = sql.flatMap { $0 }
+                let expected = try await index.documents(in: .instances, matching: query).map(\.id)
+                XCTAssertEqual(read, expected, "the documents of the query, in their order")
+                XCTAssertEqual(Set(read).count, read.count, "none in two pages")
+                XCTAssertTrue(sql.dropLast().allSatisfy { $0.count == size })
+                if let last = sql.last { XCTAssertTrue((1...size).contains(last.count)) }
+            }
+        }
+        let all = try await index.documents(in: .instances, matching: DICOMQuery(conditions: []), after: nil, limit: 251)
+        XCTAssertEqual(all.count, 250, "the collection, not the others")
+    }
+
+    /// A page decodes its documents alone: those outside it are not read, even unreadable.
+    func testReadsAPageWithoutDecodingTheOthers() async throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dcmswift-sqlite-\(UUID().uuidString).db").path
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+        }
+        let index = try DICOMSQLiteArchiveIndex(path: path)
+        try await index.save((0..<10).map { DICOMArchiveDocument(id: "task.\($0)", attributes: [:]) }, in: .unifiedProcedureSteps)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &handle), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(handle, "UPDATE archive_documents SET attributes=X'7B' WHERE id IN ('task.2','task.9')", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(handle)
+        let all = DICOMQuery(conditions: [])
+        let first = try await index.documents(in: .unifiedProcedureSteps, matching: all, after: nil, limit: 2).map(\.id)
+        XCTAssertEqual(first, ["task.0", "task.1"])
+        let middle = try await index.documents(in: .unifiedProcedureSteps, matching: all, after: "task.2", limit: 6).map(\.id)
+        XCTAssertEqual(middle, ["task.3", "task.4", "task.5", "task.6", "task.7", "task.8"])
+        do {
+            _ = try await index.documents(in: .unifiedProcedureSteps, matching: all)
+            XCTFail("the whole collection decodes the unreadable documents")
+        } catch {}
+    }
 }

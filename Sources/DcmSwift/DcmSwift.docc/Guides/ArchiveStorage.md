@@ -133,6 +133,13 @@ When the index lists entities
 instance query whose conditions are UIDs (universal matching, or the UIDs of
 the levels above) reads the instances of the entities of its page only.
 
+An application lists a large collection, such as the tasks of a UPS worklist,
+a page at a time with ``DICOMArchiveIndex/documents(in:matching:after:limit:)``:
+the documents ordered by identifier, each page after the last identifier of
+the one before, so that documents added or removed meanwhile neither repeat
+nor hide the others. Its default reads every document and keeps the page;
+`DICOMSQLiteArchiveIndex` reads the page alone by its primary key.
+
 C-MOVE and C-GET send their instances as they are read:
 `retrieveItems(_:informationModel:context:)` of ``DICOMRetrieveService``
 gives their number, which the Pending responses count down, and a sequence
@@ -143,7 +150,7 @@ the archive reads from its store 16 at a time. A service that implements only
 
 The `DcmSwiftArchiveConformance` library checks an index without any test
 framework: documents, versions and conflicts, collections, queries whose
-results must equal the matcher's, and the counts of
+results must equal the matcher's, pages of documents, and the counts of
 ``DICOMArchiveIndex/summaries(in:groupedBy:values:)`` when the index gives them.
 
 ```swift

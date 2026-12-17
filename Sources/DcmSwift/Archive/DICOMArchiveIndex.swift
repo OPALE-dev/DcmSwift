@@ -61,6 +61,15 @@ public struct DICOMArchiveDocument: @unchecked Sendable {
     public func dataSet() throws -> DataSet {
         try DICOMJSON.dataSet(attributes)
     }
+
+    /// Whether identifier `first` comes before `second` in the pages of an archive index: by the
+    /// bytes of their UTF-8 encoding, as SQLite compares text by default.
+    /// - Parameters:
+    ///   - first: An identifier.
+    ///   - second: Another identifier.
+    public static func identifierPrecedes(_ first: String, _ second: String) -> Bool {
+        first.utf8.lexicographicallyPrecedes(second.utf8)
+    }
 }
 
 public enum DICOMArchiveError: Error, Equatable, Sendable {
@@ -121,6 +130,26 @@ public protocol DICOMArchiveIndex: Sendable {
     /// in a stable order. Conditions that cannot be translated may be
     /// ignored; the caller filters the documents.
     func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery) async throws -> [DICOMArchiveDocument]
+
+    /// One page of the documents that may match `query`, ordered by identifier: the first
+    /// `limit` whose identifier comes after `identifier`, from the first when it is nil. An
+    /// application lists a large collection, such as the tasks of a worklist, a page at a time;
+    /// a page starts after the last identifier of the one before, so that documents added or
+    /// removed meanwhile neither repeat nor hide the others.
+    ///
+    /// Identifiers are compared by the bytes of their UTF-8 encoding, as
+    /// ``DICOMArchiveDocument/identifierPrecedes(_:_:)`` does. The documents are those
+    /// `documents(in:matching:)` returns, conditions that cannot be translated ignored alike:
+    /// the caller filters each page. The default reads them all and keeps the page; a database
+    /// adapter reads the page alone, without decoding the others.
+    /// - Parameters:
+    ///   - collection: The collection of the documents.
+    ///   - query: The conditions the documents may match.
+    ///   - identifier: The identifier the page starts after, usually the last of the page
+    ///     before; nil for the first page.
+    ///   - limit: The most documents of the page; none when it is 0 or less.
+    func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery,
+                   after identifier: String?, limit: Int) async throws -> [DICOMArchiveDocument]
 
     /// The documents whose `metadata[key]` is one of `values`, in a stable
     /// order. UPS events use it to find the subscriptions of one work item
@@ -233,6 +262,15 @@ extension DICOMArchiveIndex {
         var removed = 0
         for id in ids where try await delete(id, from: collection) { removed += 1 }
         return removed
+    }
+
+    public func documents(in collection: DICOMArchiveCollection, matching query: DICOMQuery,
+                          after identifier: String?, limit: Int) async throws -> [DICOMArchiveDocument] {
+        guard limit > 0 else { return [] }
+        var found = try await documents(in: collection, matching: query)
+        if let identifier { found.removeAll { !DICOMArchiveDocument.identifierPrecedes(identifier, $0.id) } }
+        found.sort { DICOMArchiveDocument.identifierPrecedes($0.id, $1.id) }
+        return Array(found.prefix(limit))
     }
 
     public func documents(in collection: DICOMArchiveCollection, metadata key: String,
