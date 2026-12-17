@@ -37,14 +37,19 @@ extension Data {
     }
     
     
+    /// The bytes as lowercase hexadecimal digits after a `0x` prefix.
+    ///
+    /// - Parameter limit: the number of leading bytes to format; a negative
+    ///   value formats every byte.
     public func toHexString(withLimit limit:Int = -1) -> String {
         let data = limit >= 0 ? prefix(limit) : self[...]
-        return "0x" + data.reduce("") { $0 + String(format: "%02x", $1) }
+        return data.lowercaseHexDigits(prefix: "0x")
     }
 
 
+    /// The bytes as lowercase hexadecimal digits, two per byte.
     public func toHex() -> String {
-        return self.reduce("") { $0 + String(format: "%02x", $1) }
+        return lowercaseHexDigits(prefix: "")
     }
     
     
@@ -168,5 +173,25 @@ extension Array {
         return stride(from: 0, to: count, by: size).map {
             Array(self[$0 ..< Swift.min($0 + size, count)])
         }
+    }
+}
+
+
+extension DataProtocol {
+    /// Formats the bytes in one pass into a buffer reserved at its final
+    /// size, in linear time, where concatenating one formatted string per
+    /// byte was quadratic.
+    func lowercaseHexDigits(prefix: String) -> String {
+        let digits: [UInt8] = Array("0123456789abcdef".utf8)
+        var characters: [UInt8] = []
+        characters.reserveCapacity(prefix.utf8.count + count * 2)
+        characters.append(contentsOf: prefix.utf8)
+        for region in regions {
+            for byte in region {
+                characters.append(digits[Int(byte >> 4)])
+                characters.append(digits[Int(byte & 0x0f)])
+            }
+        }
+        return String(decoding: characters, as: UTF8.self)
     }
 }
