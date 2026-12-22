@@ -338,4 +338,21 @@ final class DcmSwiftIODValidationTests: XCTestCase {
         let kept = try await archive.record(instance.sopInstanceUID)
         XCTAssertNotNil(kept)
     }
+
+    /// PS3.3 A.75: a Parametric Map holds the pixel module of its element, integer, float or double; without any, it is said.
+    func testAParametricMapHoldsOneOfThePixelModules() throws {
+        func modules(_ pixels: String?) throws -> DICOMIODValidationReport {
+            let dataSet = DataSet()
+            _ = dataSet.set(value: "1.2.840.10008.5.1.4.1.1.30", forTagName: "SOPClassUID")
+            if let pixels { _ = dataSet.set(value: Data(count: 8), forTagName: pixels) }
+            return DICOMIODValidator().validate(dataSet)
+        }
+        let none = try modules(nil)
+        XCTAssertTrue(none.checkedModules.contains("Image Pixel"))
+        XCTAssertTrue(none.findings.contains { $0.module == "Image Pixel" && $0.path == ["7FE00010"] || $0.path == ["00280100"] }, "\(none.findings.map(\.message))")
+        let float = try modules("FloatPixelData")
+        XCTAssertTrue(float.checkedModules.contains("Floating Point Image Pixel"))
+        XCTAssertFalse(float.checkedModules.contains("Image Pixel"))
+        XCTAssertFalse(float.checkedModules.contains("Double Floating Point Image Pixel"))
+    }
 }

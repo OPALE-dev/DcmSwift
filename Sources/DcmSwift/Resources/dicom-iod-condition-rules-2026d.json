@@ -162,6 +162,11 @@
       "table": "C.7.6.16-5",
       "condition": "Required if Pixel Measures or Plane Position (Patient) Macros Present",
       "when": {"any": [{"module": "C.7.6.16-2", "test": "present"}, {"module": "C.7.6.16-4", "test": "present"}]}
+    },
+    {
+      "table": "C.7-11a",
+      "condition": "Required if integer pixels",
+      "when": {"all": [{"tag": "7FE00008", "test": "absent"}, {"tag": "7FE00009", "test": "absent"}]}
     }
   ]
 }
