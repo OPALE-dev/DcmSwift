@@ -674,6 +674,19 @@ public struct DICOMwebOriginServer: Sendable {
 
     // MARK: Capabilities (PS3.18 8.9, Annex H)
 
+    /// The URI Service (PS3.18 9), with the Query Parameters it acts upon.
+    private static let uriServiceDescription: String = {
+        let required = ["requestType", "studyUID", "seriesUID", "objectUID"]
+        let optional = ["contentType", "transferSyntax", "frameNumber", "rows", "columns", "region", "windowCenter", "windowWidth", "imageQuality"]
+        func parameter(_ name: String, _ required: Bool) -> String {
+            "<param name=\"\(name)\" style=\"query\" required=\"\(required)\"" + (name == "requestType" ? " fixed=\"WADO\"" : "") + "/>"
+        }
+        let types = ["application/dicom", "image/jpeg", "image/png", "text/html", "text/plain"]
+        return "<resource path=\"\(uriServicePath)\"><method name=\"GET\" id=\"RetrieveURI\"><request>"
+            + required.map { parameter($0, true) }.joined() + optional.map { parameter($0, false) }.joined() + "</request><response>"
+            + types.map { "<representation mediaType=\"\($0)\"/>" }.joined() + "</response></method></resource>"
+    }()
+
     private func capabilities(_ baseURI: String) -> DICOMwebHTTPResponse {
         func method(_ name: String, _ id: String, _ types: [String]) -> String {
             "<method name=\"\(name)\" id=\"\(id)\"><response>"
@@ -716,6 +729,7 @@ public struct DICOMwebOriginServer: Sendable {
             + "<resources base=\"\(Self.xmlEscape(baseURI))\">" + studies
             + "<resource path=\"series\">" + searchMethod + "</resource>"
             + "<resource path=\"instances\">" + searchMethod + "</resource>"
+            + (self.retrieve != nil ? Self.uriServiceDescription : "")
             + (worklist != nil ? "<resource path=\"workitems\">" + method("POST", "CreateWorkitem", metadata)
                + method("GET", "SearchWorkitems", metadata)
                + "<resource path=\"{workitem}\">" + method("GET", "RetrieveWorkitem", metadata)

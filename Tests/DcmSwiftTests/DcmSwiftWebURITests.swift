@@ -222,7 +222,8 @@ final class DcmSwiftWebURITests: XCTestCase {
         let object = try await root.retrieveURI(mr([.dicom]))
         XCTAssertEqual(object.data, try DcmSwiftWebServerTests.mrPart10())
         let wadl = try await root.capabilities()
-        XCTAssertTrue(wadl.contains("<application"))
+        XCTAssertTrue(wadl.contains("<resource path=\"wado\"><method name=\"GET\" id=\"RetrieveURI\">"), wadl)
+        XCTAssertNoThrow(try XMLDocument(xmlString: wadl))
 
         // A service whose URL has its own query keeps it.
         let withQuery = DICOMwebClient(baseURI: "http://127.0.0.1:\(port)/dicomweb/wado?site=1")

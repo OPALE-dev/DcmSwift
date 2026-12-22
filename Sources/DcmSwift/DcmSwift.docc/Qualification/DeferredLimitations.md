@@ -592,8 +592,7 @@ conformance without that evidence.
   `frameNumber` names a frame. `anonymize`, `presentationUID`, and
   `presentationSeriesUID` are refused with 501; `annotation` and `charset`
   are ignored; `windowCenter` and `windowWidth` apply a linear window only.
-  The service is not described in the WADL of Retrieve Capabilities, and the
-  user agent has not been checked against an independent origin server.
+  The user agent has not been checked against an independent origin server.
 - DICOMweb (PS3.18): Studies and Worklist (UPS-RS) origin services are implemented.
   UPS-RS has JSON/XML HTTP operations and WebSocket Event reports, but no
   dedicated client SDK or replay queue. The native WebSocket server requires
