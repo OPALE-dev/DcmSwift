@@ -430,7 +430,7 @@ extension DicomDir {
             if type == .private {
                 appendMissingOrEmptyConditionalKey(
                     "PrivateRecordUID",
-                    reason: "Directory Record Type PRIVATE requires Type 1C key PrivateRecordUID",
+                    reason: DICOMDiagnostic(.directoryPrivateUIDRequired),
                     record: record,
                     results: &results
                 )
@@ -443,7 +443,7 @@ extension DicomDir {
                 for name in DICOMDirectoryRecordSchemas.referencedSOPKeys {
                     appendMissingOrEmptyConditionalKey(
                         name,
-                        reason: "Directory Record references a SOP Instance and requires Type 1C key \(name)",
+                        reason: DICOMDiagnostic(.directoryReferenceKeyRequired, name),
                         record: record,
                         results: &results
                     )
@@ -454,7 +454,7 @@ extension DicomDir {
                recordUsesExtendedCharacterSet(record) {
                 appendMissingOrEmptyConditionalKey(
                     "SpecificCharacterSet",
-                    reason: "Directory Record Type \(type.rawValue) uses an extended character set in a key and requires Type 1C key SpecificCharacterSet",
+                    reason: DICOMDiagnostic(.directoryCharacterSetRequired, type.rawValue),
                     record: record,
                     results: &results
                 )
@@ -474,7 +474,7 @@ extension DicomDir {
                normalizedDirectoryString(record.item.element(withName: "VerificationFlag")) == "VERIFIED" {
                 appendMissingOrEmptyConditionalKey(
                     "VerificationDateTime",
-                    reason: "SR DOCUMENT with VerificationFlag VERIFIED requires Type 1C key VerificationDateTime",
+                    reason: DICOMDiagnostic(.directoryVerificationDateRequired),
                     record: record,
                     results: &results
                 )
@@ -522,7 +522,7 @@ extension DicomDir {
         guard sequence.items.count == 1 else {
             results.append(ValidationResult(
                 sequence,
-                message: "Icon Image Sequence requires exactly one Item",
+                diagnostic: DICOMDiagnostic(.directoryIconOneItem),
                 severity: .Error
             ))
             return
@@ -536,59 +536,59 @@ extension DicomDir {
         for name in required {
             appendRequiredMacroValue(
                 name,
-                reason: "Icon Image Item requires Type 1 key \(name)",
+                reason: DICOMDiagnostic(.directoryIconKeyRequired, name),
                 item: item,
                 results: &results
             )
         }
 
         if let samples = directoryUInt16(item, name: "SamplesPerPixel"), samples != 1 {
-            appendIconError(item, "SamplesPerPixel shall be 1", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconSamples), results: &results)
         }
         let photometric = normalizedDirectoryString(item.element(withName: "PhotometricInterpretation"))
         if let photometric,
            !["MONOCHROME1", "MONOCHROME2", "PALETTE COLOR"].contains(photometric) {
             appendIconError(
                 item,
-                "PhotometricInterpretation shall be MONOCHROME1, MONOCHROME2, or PALETTE COLOR",
+                DICOMDiagnostic(.directoryIconPhotometric),
                 results: &results
             )
         }
         if let rows = directoryUInt16(item, name: "Rows"), rows == 0 {
-            appendIconError(item, "Rows shall be greater than zero", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconRows), results: &results)
         }
         if let columns = directoryUInt16(item, name: "Columns"), columns == 0 {
-            appendIconError(item, "Columns shall be greater than zero", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconColumns), results: &results)
         }
         if let bitsAllocated = directoryUInt16(item, name: "BitsAllocated"),
            bitsAllocated != 1 && bitsAllocated != 8 {
-            appendIconError(item, "BitsAllocated shall be 1 or 8", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconBitsAllocated), results: &results)
         }
         if let bitsStored = directoryUInt16(item, name: "BitsStored"),
            bitsStored != 1 && bitsStored != 8 {
-            appendIconError(item, "BitsStored shall be 1 or 8", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconBitsStored), results: &results)
         }
         if let bitsStored = directoryUInt16(item, name: "BitsStored"),
            let highBit = directoryUInt16(item, name: "HighBit"),
            bitsStored == 0 || highBit != bitsStored - 1 {
-            appendIconError(item, "HighBit shall equal BitsStored minus one", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconHighBit), results: &results)
         }
         if let representation = directoryUInt16(item, name: "PixelRepresentation"),
            representation != 0 {
-            appendIconError(item, "PixelRepresentation shall be unsigned (0)", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconSigned), results: &results)
         }
         if item.element(withName: "PlanarConfiguration") != nil {
-            appendIconError(item, "PlanarConfiguration shall not be present", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconPlanar), results: &results)
         }
         if let aspectRatio = normalizedDirectoryString(item.element(withName: "PixelAspectRatio")),
            aspectRatio != "1\\1" {
-            appendIconError(item, "PixelAspectRatio shall be 1\\1 when present", results: &results)
+            appendIconError(item, DICOMDiagnostic(.directoryIconAspect), results: &results)
         }
         if photometric == "PALETTE COLOR" {
             if directoryUInt16(item, name: "BitsAllocated") != 8 {
                 appendIconError(
                     item,
-                    "PALETTE COLOR requires BitsAllocated of 8",
+                    DICOMDiagnostic(.directoryIconPaletteBits),
                     results: &results
                 )
             }
@@ -602,7 +602,7 @@ extension DicomDir {
             ] {
                 appendRequiredMacroValue(
                     name,
-                    reason: "PALETTE COLOR Icon Image Item requires \(name)",
+                    reason: DICOMDiagnostic(.directoryIconPaletteRequired, name),
                     item: item,
                     results: &results
                 )
@@ -627,7 +627,7 @@ extension DicomDir {
         if UInt64(pixelData.length) != expectedByteCount {
             appendIconError(
                 pixelData,
-                "PixelData length \(pixelData.length) does not match the expected \(expectedByteCount) bytes",
+                DICOMDiagnostic(.directoryIconPixelLength, "\(pixelData.length)", "\(expectedByteCount)"),
                 results: &results
             )
         }
@@ -635,12 +635,12 @@ extension DicomDir {
 
     private func appendIconError(
         _ source:DataElement,
-        _ detail:String,
+        _ diagnostic:DICOMDiagnostic,
         results:inout [ValidationResult]
     ) {
         results.append(ValidationResult(
             source,
-            message: "Icon Image \(detail)",
+            diagnostic: diagnostic,
             severity: .Error
         ))
     }
@@ -656,20 +656,20 @@ extension DicomDir {
         if sequence.items.isEmpty {
             results.append(ValidationResult(
                 sequence,
-                message: "\(sequence.name) requires one or more Items",
+                diagnostic: DICOMDiagnostic(.directoryReferencesOneItem, sequence.name),
                 severity: .Error
             ))
         }
         for item in sequence.items {
             appendRequiredMacroValue(
                 "ReferencedSOPClassUID",
-                reason: "\(sequence.name) SOP Instance Reference Item requires ReferencedSOPClassUID",
+                reason: DICOMDiagnostic(.directoryReferenceItemKeyRequired, sequence.name, "ReferencedSOPClassUID"),
                 item: item,
                 results: &results
             )
             appendRequiredMacroValue(
                 "ReferencedSOPInstanceUID",
-                reason: "\(sequence.name) SOP Instance Reference Item requires ReferencedSOPInstanceUID",
+                reason: DICOMDiagnostic(.directoryReferenceItemKeyRequired, sequence.name, "ReferencedSOPInstanceUID"),
                 item: item,
                 results: &results
             )
@@ -689,20 +689,20 @@ extension DicomDir {
         if presentValues.count != 1 {
             results.append(ValidationResult(
                 item,
-                message: "\(sequenceName) coded entry requires exactly one of CodeValue, LongCodeValue, or URNCodeValue",
+                diagnostic: DICOMDiagnostic(.directoryCodeValueRequired, sequenceName),
                 severity: .Error
             ))
         }
         appendRequiredMacroValue(
             "CodeMeaning",
-            reason: "\(sequenceName) coded entry requires CodeMeaning",
+            reason: DICOMDiagnostic(.directoryCodeMeaningRequired, sequenceName),
             item: item,
             results: &results
         )
         if presentValues.contains("CodeValue") || presentValues.contains("LongCodeValue") {
             appendRequiredMacroValue(
                 "CodingSchemeDesignator",
-                reason: "\(sequenceName) coded entry with CodeValue or LongCodeValue requires CodingSchemeDesignator",
+                reason: DICOMDiagnostic(.directoryCodingSchemeRequired, sequenceName),
                 item: item,
                 results: &results
             )
@@ -711,20 +711,20 @@ extension DicomDir {
            item.element(withName: "CodingSchemeVersion") != nil {
             results.append(ValidationResult(
                 item,
-                message: "\(sequenceName) coded entry shall not contain CodingSchemeVersion without CodingSchemeDesignator",
+                diagnostic: DICOMDiagnostic(.directoryCodingSchemeVersionAlone, sequenceName),
                 severity: .Error
             ))
         }
         if item.element(withName: "ContextIdentifier") != nil {
             appendRequiredMacroValue(
                 "MappingResource",
-                reason: "\(sequenceName) coded entry with ContextIdentifier requires MappingResource",
+                reason: DICOMDiagnostic(.directoryCodeContextRequired, sequenceName, "MappingResource"),
                 item: item,
                 results: &results
             )
             appendRequiredMacroValue(
                 "ContextGroupVersion",
-                reason: "\(sequenceName) coded entry with ContextIdentifier requires ContextGroupVersion",
+                reason: DICOMDiagnostic(.directoryCodeContextRequired, sequenceName, "ContextGroupVersion"),
                 item: item,
                 results: &results
             )
@@ -732,13 +732,13 @@ extension DicomDir {
         if normalizedDirectoryString(item.element(withName: "ContextGroupExtensionFlag")) == "Y" {
             appendRequiredMacroValue(
                 "ContextGroupLocalVersion",
-                reason: "\(sequenceName) extended coded entry requires ContextGroupLocalVersion",
+                reason: DICOMDiagnostic(.directoryCodeExtensionRequired, sequenceName, "ContextGroupLocalVersion"),
                 item: item,
                 results: &results
             )
             appendRequiredMacroValue(
                 "ContextGroupExtensionCreatorUID",
-                reason: "\(sequenceName) extended coded entry requires ContextGroupExtensionCreatorUID",
+                reason: DICOMDiagnostic(.directoryCodeExtensionRequired, sequenceName, "ContextGroupExtensionCreatorUID"),
                 item: item,
                 results: &results
             )
@@ -747,12 +747,12 @@ extension DicomDir {
 
     private func appendRequiredMacroValue(
         _ name:String,
-        reason:String,
+        reason:DICOMDiagnostic,
         item:DataItem,
         results:inout [ValidationResult]
     ) {
         guard let element = item.element(withName: name), !isEmptyDirectoryValue(element) else {
-            results.append(ValidationResult(item, message: reason, severity: .Error))
+            results.append(ValidationResult(item, diagnostic: reason, severity: .Error))
             return
         }
     }
@@ -773,28 +773,28 @@ extension DicomDir {
             if !hasModality && !hasAnatomicRegion {
                 results.append(ValidationResult(
                     item,
-                    message: "Hanging Protocol Definition Item requires Modality or AnatomicRegionSequence",
+                    diagnostic: DICOMDiagnostic(.directoryHangingDefinitionRequired),
                     severity: .Error
                 ))
             }
             if let modality, isEmptyDirectoryValue(modality) {
                 results.append(ValidationResult(
                     modality,
-                    message: "Hanging Protocol Definition Item has an empty Type 1C key Modality",
+                    diagnostic: DICOMDiagnostic(.directoryHangingDefinitionEmpty, "Modality"),
                     severity: .Error
                 ))
             }
             if let anatomicRegion, isEmptyDirectoryValue(anatomicRegion) {
                 results.append(ValidationResult(
                     anatomicRegion,
-                    message: "Hanging Protocol Definition Item has an empty Type 1C key AnatomicRegionSequence",
+                    diagnostic: DICOMDiagnostic(.directoryHangingDefinitionEmpty, "AnatomicRegionSequence"),
                     severity: .Error
                 ))
             }
             if hasAnatomicRegion && item.element(withName: "Laterality") == nil {
                 results.append(ValidationResult(
                     item,
-                    message: "Hanging Protocol Definition Item with AnatomicRegionSequence requires Type 2C key Laterality",
+                    diagnostic: DICOMDiagnostic(.directoryHangingLateralityRequired),
                     severity: .Error
                 ))
             }
@@ -811,7 +811,7 @@ extension DicomDir {
         if scope.items.count > 1 {
             results.append(ValidationResult(
                 scope,
-                message: "ScopeOfInventorySequence permits zero or one Item",
+                diagnostic: DICOMDiagnostic(.directoryScopeOneItem),
                 severity: .Error
             ))
         }
@@ -822,14 +822,14 @@ extension DicomDir {
             if item.element(withName: "ExtendedMatchingMechanisms") != nil && mechanisms.isEmpty {
                 results.append(ValidationResult(
                     item,
-                    message: "Scope of Inventory Item has an empty Type 1C key ExtendedMatchingMechanisms",
+                    diagnostic: DICOMDiagnostic(.directoryScopeMechanismsEmpty),
                     severity: .Error
                 ))
             }
             if mechanisms.contains("TIMEZONE_ADJUST") {
                 appendRequiredMacroValue(
                     "TimezoneOffsetFromUTC",
-                    reason: "Scope of Inventory Item using TIMEZONE_ADJUST requires TimezoneOffsetFromUTC",
+                    reason: DICOMDiagnostic(.directoryScopeKeyRequired, "TIMEZONE_ADJUST", "TimezoneOffsetFromUTC"),
                     item: item,
                     results: &results
                 )
@@ -837,7 +837,7 @@ extension DicomDir {
             if mechanisms.contains("RELATIONAL") {
                 appendRequiredMacroValue(
                     "QueryRetrieveLevel",
-                    reason: "Scope of Inventory Item using RELATIONAL requires QueryRetrieveLevel",
+                    reason: DICOMDiagnostic(.directoryScopeKeyRequired, "RELATIONAL", "QueryRetrieveLevel"),
                     item: item,
                     results: &results
                 )
@@ -885,10 +885,13 @@ extension DicomDir {
             sequence.items.count > $0
         } ?? false
         if isInvalid {
-            let expected = maximum == minimum ? "exactly \(minimum)" : "at least \(minimum)"
+            let diagnostic = maximum == minimum
+                ? (minimum == 1 ? DICOMDiagnostic(.directorySequenceExactlyOneItem, name)
+                    : DICOMDiagnostic(.directorySequenceExactItems, name, "\(minimum)"))
+                : DICOMDiagnostic(.directorySequenceAtLeastItems, name, "\(minimum)")
             results.append(ValidationResult(
                 sequence,
-                message: "\(name) requires \(expected) Item\(minimum == 1 && maximum == 1 ? "" : "s")",
+                diagnostic: diagnostic,
                 severity: .Error
             ))
         }
@@ -896,18 +899,18 @@ extension DicomDir {
 
     private func appendMissingOrEmptyConditionalKey(
         _ name:String,
-        reason:String,
+        reason:DICOMDiagnostic,
         record:DICOMDirectoryRecord,
         results:inout [ValidationResult]
     ) {
         guard let element = record.item.element(withName: name) else {
-            results.append(ValidationResult(record.item, message: reason, severity: .Error))
+            results.append(ValidationResult(record.item, diagnostic: reason, severity: .Error))
             return
         }
         if isEmptyDirectoryValue(element) {
             results.append(ValidationResult(
                 element,
-                message: "\(reason) and it shall not be empty",
+                diagnostic: DICOMDiagnostic(.directoryAndNotEmpty, [.diagnostic(reason)]),
                 severity: .Error
             ))
         }

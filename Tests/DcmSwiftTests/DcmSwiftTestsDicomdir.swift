@@ -702,6 +702,31 @@ class DcmSwiftTestsDicomdir: XCTestCase {
         XCTAssertFalse(messages.contains { $0.contains("ReferencedImageSequence") })
     }
 
+    /// Each finding on a record is a template with its arguments, for an application to translate.
+    func testDirectoryRecordFindingsAreTemplates() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/DcmSwift/IO/DICOMDirectoryRecord.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains("message: \""), "A finding built from a sentence cannot be translated")
+
+        let directory = makeDirectory()
+        let dataSet = DataSet()
+        let records = try XCTUnwrap(directory.createDirectoryRecordSequence())
+        dataSet.add(element: records)
+        directory.dataset = dataSet
+        let image = try XCTUnwrap(records.items.first {
+            ($0.element(withName: "DirectoryRecordType")?.value as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "IMAGE"
+        })
+        let icons = appendSequence(named: "IconImageSequence", to: image, dataSet: dataSet)
+        icons.items = [DataItem(withTag: DataTag(withGroup: "fffe", element: "e000"), parent: icons)]
+        let findings = directory.validateDirectoryRecordKeys()
+        XCTAssertTrue(findings.contains {
+            $0.diagnostic == DICOMDiagnostic(.directoryIconKeyRequired, "PhotometricInterpretation")
+                && $0.message == "Icon Image Item requires Type 1 key PhotometricInterpretation"
+        })
+        XCTAssertFalse(findings.contains { $0.diagnostic.template == .verbatim })
+    }
+
     func testIconImageKeyValidation() throws {
         let directory = makeDirectory()
         let dataSet = DataSet()
