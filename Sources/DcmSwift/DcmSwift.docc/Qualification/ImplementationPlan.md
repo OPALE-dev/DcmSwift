@@ -260,7 +260,7 @@ Images test material).
 | Status | Area | Effort | Scope | Normative source |
 | :-: | --- | :-: | --- | --- |
 | ☐ | Grayscale pipeline completion | M | <ul><li>Pixel Padding Value and Range</li><li>Presentation LUT and P-Values</li><li>High bit depth output (10 to 16 bits)</li></ul> | PS3.3 C.7.5.1.1.2, C.11.4, C.11.6; PS3.4 N.2 |
-| ☐ | Display calibration | S | Grayscale Standard Display Function mapping from P-Values | PS3.14 |
+| ✓ | Display function | S | Grayscale Standard Display Function mapping from P-Values | PS3.14 |
 | ☐ | Overlays and shutters | M | <ul><li>Overlay Planes (60xx), including multi-frame overlays</li><li>Display Shutter and Bitmap Display Shutter</li></ul> | PS3.3 C.9.2, C.7.6.11, C.7.6.15 |
 | ☐ | Presentation States | XL | <ul><li>Grayscale Softcopy Presentation State: VOI, spatial transformation, displayed area, graphic and text annotations, compound graphics</li><li>Color, Pseudo-color, and Blending Presentation States</li><li>Variable Modality LUT Presentation State</li><li>Volumetric Presentation States (planar MPR first; after the volumes of Phase 6)</li></ul> | PS3.3 C.11.10 to C.11.15; PS3.4 N, FF |
 | ☐ | Color management | L | <ul><li>ICC profiles to PCS-Values</li><li>Supplemental and Enhanced Palette Color LUTs</li></ul> | PS3.3 C.11.15, C.7.6.19, C.7.6.23; PS3.4 N.2.1 |
