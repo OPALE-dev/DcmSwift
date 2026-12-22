@@ -676,15 +676,21 @@ public struct DICOMwebOriginServer: Sendable {
 
     /// The URI Service (PS3.18 9), with the Query Parameters it acts upon.
     private static let uriServiceDescription: String = {
-        let required = ["requestType", "studyUID", "seriesUID", "objectUID"]
-        let optional = ["contentType", "transferSyntax", "frameNumber", "rows", "columns", "region", "windowCenter", "windowWidth", "imageQuality"]
-        func parameter(_ name: String, _ required: Bool) -> String {
-            "<param name=\"\(name)\" style=\"query\" required=\"\(required)\"" + (name == "requestType" ? " fixed=\"WADO\"" : "") + "/>"
+        let required: [String] = ["requestType", "studyUID", "seriesUID", "objectUID"]
+        let optional: [String] = ["contentType", "transferSyntax", "frameNumber", "rows", "columns", "region",
+                                  "windowCenter", "windowWidth", "imageQuality"]
+        let types: [String] = ["application/dicom", "image/jpeg", "image/png", "text/html", "text/plain"]
+        // Statement by statement: one expression is beyond the type checker of Xcode 26.
+        var text = "<resource path=\"\(uriServicePath)\"><method name=\"GET\" id=\"RetrieveURI\"><request>"
+        for name in required {
+            let fixed = name == "requestType" ? " fixed=\"WADO\"" : ""
+            text += "<param name=\"\(name)\" style=\"query\" required=\"true\"\(fixed)/>"
         }
-        let types = ["application/dicom", "image/jpeg", "image/png", "text/html", "text/plain"]
-        return "<resource path=\"\(uriServicePath)\"><method name=\"GET\" id=\"RetrieveURI\"><request>"
-            + required.map { parameter($0, true) }.joined() + optional.map { parameter($0, false) }.joined() + "</request><response>"
-            + types.map { "<representation mediaType=\"\($0)\"/>" }.joined() + "</response></method></resource>"
+        for name in optional { text += "<param name=\"\(name)\" style=\"query\" required=\"false\"/>" }
+        text += "</request><response>"
+        for type in types { text += "<representation mediaType=\"\(type)\"/>" }
+        text += "</response></method></resource>"
+        return text
     }()
 
     private func capabilities(_ baseURI: String) -> DICOMwebHTTPResponse {
@@ -724,13 +730,14 @@ public struct DICOMwebOriginServer: Sendable {
             + "<resource path=\"instances\">" + searchMethod + "</resource></resource>"
         let studies = "<resource path=\"studies\">" + searchMethod
             + (store != nil ? method("POST", "StoreInstances", ["application/dicom+json"]) : "") + studyResource + "</resource>"
-        let wadl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-            + "<application xmlns=\"http://wadl.dev.java.net/2009/02\">"
-            + "<resources base=\"\(Self.xmlEscape(baseURI))\">" + studies
-            + "<resource path=\"series\">" + searchMethod + "</resource>"
-            + "<resource path=\"instances\">" + searchMethod + "</resource>"
-            + (self.retrieve != nil ? Self.uriServiceDescription : "")
-            + (worklist != nil ? "<resource path=\"workitems\">" + method("POST", "CreateWorkitem", metadata)
+        var wadl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        wadl += "<application xmlns=\"http://wadl.dev.java.net/2009/02\">"
+        wadl += "<resources base=\"\(Self.xmlEscape(baseURI))\">" + studies
+        wadl += "<resource path=\"series\">" + searchMethod + "</resource>"
+        wadl += "<resource path=\"instances\">" + searchMethod + "</resource>"
+        if self.retrieve != nil { wadl += Self.uriServiceDescription }
+        if worklist != nil {
+            wadl += "<resource path=\"workitems\">" + method("POST", "CreateWorkitem", metadata)
                + method("GET", "SearchWorkitems", metadata)
                + "<resource path=\"{workitem}\">" + method("GET", "RetrieveWorkitem", metadata)
                + method("POST", "UpdateWorkitem", metadata)
@@ -740,8 +747,9 @@ public struct DICOMwebOriginServer: Sendable {
                + method("DELETE", "UnsubscribeWorkitem", [])
                + "<resource path=\"suspend\">" + method("POST", "SuspendWorklistSubscription", []) + "</resource></resource></resource></resource>"
                + "<resource path=\"subscribers/{subscriber}\">" + method("GET", "OpenNotificationConnection", ["application/dicom+json"])
-               + "</resource>" : "")
-            + "</resources></application>"
+               + "</resource>"
+        }
+        wadl += "</resources></application>"
         var headers = DICOMwebMultipart.Headers()
         headers["Content-Type"] = "application/vnd.sun.wadl+xml"
         headers["Allow"] = "GET, POST, OPTIONS"
