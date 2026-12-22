@@ -297,6 +297,8 @@ extension DicomDir {
         }
 
         for item in sequence.items {
+            // A caller that gave up reads no further file.
+            if Task.isCancelled { break }
             guard let fileElement = item.element(withName: "ReferencedFileID"),
                   let rawFileID = fileElement.value as? String else { continue }
             let fileID = rawFileID.trimmingCharacters(in: .whitespacesAndNewlines)
