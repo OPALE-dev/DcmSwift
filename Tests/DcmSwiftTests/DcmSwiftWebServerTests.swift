@@ -381,6 +381,19 @@ final class DcmSwiftWebServerTests: XCTestCase {
         XCTAssertEqual(results[0].textValues(forTag: "ModalitiesInStudy"), ["CT", "MR"])
         XCTAssertNil(results[0].element(forTagName: "QueryRetrieveLevel"))
 
+        // Without `includefield` the Study Description is not returned; with `all` it is, as every attribute indexed.
+        for (field, isReturned) in [("", false), ("&includefield=all", true)] {
+            let answer = try await request("GET", "/dicomweb/studies?PatientID=WEB-1\(field)", accept: "application/dicom+json")
+            let found = try XCTUnwrap(DICOMJSON.decode(answer.body).first)
+            XCTAssertEqual(found.element(forTagName: "StudyDescription") != nil, isReturned, field)
+            XCTAssertEqual(found.element(forTagName: "IssuerOfPatientID") != nil, isReturned, field)
+            XCTAssertNotNil(found.element(forTagName: "StudyDate"))
+        }
+        let whole = try await request("GET", "/dicomweb/instances?includefield=all", accept: "application/dicom+json")
+        XCTAssertTrue(try DICOMJSON.decode(whole.body).allSatisfy {
+            $0.element(forTagName: "StudyDescription") != nil && $0.element(forTagName: "SeriesDescription") != nil
+        })
+
         let none = try await request("GET", "/dicomweb/studies?PatientID=NOBODY", accept: "application/dicom+json")
         XCTAssertEqual(none.status, 200)
         XCTAssertEqual(none.body, Data("[]".utf8), "no match is an empty array (PS3.18 8.3.4.4.1)")

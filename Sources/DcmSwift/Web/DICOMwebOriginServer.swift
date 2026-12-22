@@ -209,6 +209,14 @@ public struct DICOMwebOriginServer: Sendable {
             }
             returnKeys += ["StudyInstanceUID"] + (level == .instance ? ["SeriesInstanceUID"] : [])
         }
+        // `includefield=all`: what the archive indexes at the levels answered, beside the attributes always
+        // returned (PS3.18 8.3.4.3).
+        if query.includeAllFields {
+            var levels = level == .study ? ["PATIENT", "STUDY"] : [level == .series ? "SERIES" : "IMAGE"]
+            if level != .study, resource.study == nil { levels += ["PATIENT", "STUDY"] }
+            if level == .instance, resource.series == nil { levels.append("SERIES") }
+            returnKeys += DICOMArchive.levels.filter { levels.contains($0.level) }.flatMap(\.keys).filter { !returnKeys.contains($0) }
+        }
         let identifier = query.identifier(level: level, returnKeywords: returnKeys)
         if let study = resource.study { _ = identifier.set(value: study, forTagName: "StudyInstanceUID") }
         if let series = resource.series { _ = identifier.set(value: series, forTagName: "SeriesInstanceUID") }
