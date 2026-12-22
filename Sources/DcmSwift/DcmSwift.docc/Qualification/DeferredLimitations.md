@@ -155,6 +155,10 @@ conformance without that evidence.
     and reversible JPEG recompression streams, but no external DICOM JPEG XL
     corpus is currently qualified.
 - JPEG 2000 limits:
+  - memory reports open upstream against OpenJPEG 2.5.4 are classified in
+    `Sources/COpenJPEG/README.DcmSwift.md`: 1673 is corrected locally; 1686
+    (partial decoding) and 1693 (encoding a subsampled image at an offset)
+    concern calls and parameters DcmSwift never uses;
   - JPIP Referenced (.94, .95, .204, .205): frames are retrieved at full
     resolution and quality only; codestreams with packed packet headers
     (PPM, PPT) are refused; JPIP over UDP is not supported (PS3.5 excludes
