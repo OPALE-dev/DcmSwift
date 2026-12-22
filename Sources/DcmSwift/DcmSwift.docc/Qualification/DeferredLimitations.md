@@ -144,6 +144,9 @@ conformance without that evidence.
     over DICOMweb as stored (`image/jphc` frames included), with their Pixel
     Data preserved as encoded.
 - JPEG XL limits:
+  - what the encoder writes was read back by libjxl only, its own library
+    (Image I/O embeds it too): no independent decoder has read it, unlike
+    JPEG 2000, which Kakadu reads to the same samples;
   - the encoder takes unsigned 8 or 16-bit cells only (no signed, 24-bit, or
     YBR input) and labels lossy color frames RGB rather than XYB;
   - JPEG recompression keeps 8-bit Huffman JPEG with 4:4:4, 4:2:2, 4:2:0, or
