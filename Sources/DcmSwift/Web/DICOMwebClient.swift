@@ -285,11 +285,18 @@ public final class DICOMwebClient: Sendable {
         return response.headers["Location"].first
     }
 
-    /// Changes attributes of a workitem (PS3.18 11.6); a workitem IN PROGRESS needs its Transaction UID.
+    /// Changes attributes of a workitem (PS3.18 11.6); a workitem IN PROGRESS needs its Transaction UID, sent as
+    /// the query, as 11.6.1 writes it, and in the payload, where dcm4chee-arc reads it.
     public func updateWorkitem(_ uid: String, changes: DataSet, transactionUID: String? = nil) async throws {
+        var payload = changes
+        if let transactionUID {
+            // The data set of the caller stays as it is.
+            payload = try DICOMJSON.dataSet(DICOMJSON.object(changes))
+            _ = payload.set(value: transactionUID, forTagName: "TransactionUID")
+        }
         let target = "/workitems/" + Self.component(uid) + (transactionUID.map { "?" + Self.component($0) } ?? "")
         let response = try await execute(.POST, target, accept: DICOMwebMediaType.dicomJSON.description,
-                                         contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([changes])))
+                                         contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([payload])))
         try Self.check(response, try await Self.collect(response.body))
     }
 

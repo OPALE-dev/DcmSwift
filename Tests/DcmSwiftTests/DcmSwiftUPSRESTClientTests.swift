@@ -70,6 +70,7 @@ final class DcmSwiftUPSRESTClientTests: XCTestCase {
             XCTAssertEqual(error.status, 400)
         }
         try await client.updateWorkitem(uid, changes: changes, transactionUID: transaction)
+        XCTAssertNil(changes.string(forTag: "TransactionUID"), "the data set given is not changed")
         let current = try await steps.get(uid)
         XCTAssertEqual(current.dataSet?.string(forTag: "ProcedureStepState"), "IN PROGRESS")
         XCTAssertEqual(current.dataSet?.string(forTag: "InputReadinessState"), "INCOMPLETE")
