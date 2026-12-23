@@ -368,9 +368,10 @@ public final class DICOMwebClient: Sendable {
         try Self.check(response, try await Self.collect(response.body))
     }
 
-    /// A path segment, its reserved characters escaped.
+    /// A path segment or a query value, its reserved characters escaped, `+` among them: a server that
+    /// decodes the query as a form reads it as a space.
     static func component(_ text: String) -> String {
-        text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?&=#"))) ?? text
+        text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?&=#+"))) ?? text
     }
 
     // MARK: Transport
