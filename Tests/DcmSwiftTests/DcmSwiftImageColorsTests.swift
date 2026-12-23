@@ -131,6 +131,42 @@ final class DcmSwiftImageColorsTests: XCTestCase {
         XCTAssertEqual(try renderer.render(frame: 0, options: DICOMRenderingOptions(showsImageColors: false)).format, .gray8)
     }
 
+    /// PS3.3 C.7.6.23: each frame goes through the VOI of its Data Type before the palettes.
+    func testTheWindowOfADataTypeAppliesBeforeItsPath() throws {
+        func rendered(_ voi: @escaping (DataItem, DICOMDataSetBuilder) -> Void) throws -> [UInt8] {
+            let image = makeImage(frames: [[0, 100, 200]])
+            image.set("DataType", ["TISSUE_INTENSITY"])
+            image.sequence("DataFrameAssignmentSequence", items: [{ item in
+                image.set("DataType", ["TISSUE_INTENSITY"], in: item)
+                image.set("DataPathAssignment", ["PRIMARY_SINGLE"], in: item)
+                voi(item, image)
+            }])
+            image.sequence("EnhancedPaletteColorLookupTableSequence", items: [{ item in
+                image.set("DataPathID", ["PRIMARY"], in: item)
+                image.set("RGBLUTTransferFunction", ["EQUAL_RGB"], in: item)
+                image.set("AlphaLUTTransferFunction", ["NONE"], in: item)
+            }])
+            let pixels = try DICOMImageRenderer(dataset: image.finish()).render(frame: 0).pixels
+            return stride(from: 0, to: pixels.count, by: 3).map { pixels[$0] }
+        }
+        XCTAssertEqual(try rendered { _, _ in }, [0, 100, 200])
+        // The whole range: nothing changes.
+        XCTAssertEqual(try rendered { item, image in
+            image.set("WindowCenter", ["128"], in: item)
+            image.set("WindowWidth", ["256"], in: item)
+        }, [0, 100, 200])
+        // 50 to 150: (100 - 50) / 100 of 255.
+        XCTAssertEqual(try rendered { item, image in
+            image.set("WindowCenter", ["100"], in: item)
+            image.set("WindowWidth", ["100"], in: item)
+            image.set("VOILUTFunction", ["LINEAR_EXACT"], in: item)
+        }, [0, 128, 255])
+        XCTAssertThrowsError(try rendered { item, image in
+            image.set("WindowCenter", ["100"], in: item)
+            image.set("WindowWidth", ["0"], in: item)
+        })
+    }
+
     func testHighAndLowBitsMakeOneIndexAndTablesWeigh() throws {
         // Two bits of the high frame, two of the low one: index 0b1101 = 13.
         XCTAssertEqual(DICOMEnhancedPalette.input(0b1100_0000, bitsStored: 8, bitsMapped: 2), 0b11)

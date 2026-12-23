@@ -64,7 +64,22 @@ public struct DICOMWindow: Equatable, Sendable {
         }
     }
 
-    fileprivate func validate() throws {
+    /// The windows of a VOI LUT Macro, in order.
+    static func windows(in source: DICOMAttributeScope) throws -> [DICOMWindow] {
+        guard let centers = source.doubles("WindowCenter"), let widths = source.doubles("WindowWidth") else {
+            return []
+        }
+        guard centers.count == widths.count else {
+            throw DICOMPixelDataError.invalidAttribute("WindowWidth", "\(widths.count) Values for \(centers.count) centers")
+        }
+        let functionName = source.strings("VOILUTFunction").first.flatMap { $0.isEmpty ? nil : $0 } ?? "LINEAR"
+        guard let function = DICOMWindow.Function(rawValue: functionName) else {
+            throw DICOMPixelDataError.invalidAttribute("VOILUTFunction", functionName)
+        }
+        return zip(centers, widths).map { DICOMWindow(center: $0, width: $1, function: function) }
+    }
+
+    func validate() throws {
         switch function {
         case .linear:
             guard width >= 1 else { throw DICOMPixelDataError.invalidAttribute("WindowWidth", "\(width) is below 1") }
@@ -203,17 +218,7 @@ public struct DICOMImageRenderer {
     /// The windows a frame proposes, in order.
     public func windows(frame: Int = 0) throws -> [DICOMWindow] {
         let source = macro("FrameVOILUTSequence", frame: frame) ?? scope
-        guard let centers = source.doubles("WindowCenter"), let widths = source.doubles("WindowWidth") else {
-            return []
-        }
-        guard centers.count == widths.count else {
-            throw DICOMPixelDataError.invalidAttribute("WindowWidth", "\(widths.count) Values for \(centers.count) centers")
-        }
-        let functionName = source.strings("VOILUTFunction").first.flatMap { $0.isEmpty ? nil : $0 } ?? "LINEAR"
-        guard let function = DICOMWindow.Function(rawValue: functionName) else {
-            throw DICOMPixelDataError.invalidAttribute("VOILUTFunction", functionName)
-        }
-        return zip(centers, widths).map { DICOMWindow(center: $0, width: $1, function: function) }
+        return try DICOMWindow.windows(in: source)
     }
 
     private var modalityLookupTable: DICOMLookupTable? {
@@ -478,8 +483,12 @@ public struct DICOMImageRenderer {
         guard let palette = try enhancedPalette(), let frames = try blendedFrames(with: frame) else { return nil }
         func input(_ path: DICOMEnhancedPalette.DataPath) throws -> (stored: [Int64], bitsMapped: Int?)? {
             guard let index = frames[path] else { return nil }
-            let bits = palette.assignments.first { $0.path == path }?.bitsMapped
-            return (try storedValues(frame: index), bits)
+            let assignment = palette.assignments.first { $0.path == path }
+            var stored = try storedValues(frame: index)
+            if let assignment, assignment.voi != .identity {
+                stored = stored.map { assignment.windowed($0, bitsStored: description.bitsStored) }
+            }
+            return (stored, assignment?.bitsMapped)
         }
         let primary = try input(.primarySingle) ?? input(.primaryPValues)
         let secondary = try input(.secondarySingle) ?? input(.secondaryHigh)

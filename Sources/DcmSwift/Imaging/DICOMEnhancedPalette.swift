@@ -29,6 +29,27 @@ public struct DICOMEnhancedPalette: Equatable, Sendable {
         public let path: DataPath
         /// Bits Mapped to Color Lookup Table (0028,1403): nil for all of Bits Stored.
         public let bitsMapped: Int?
+        /// The VOI of the frames, before the bits mapped (VOI LUT Macro, Table C.11-2b).
+        public let voi: VOI
+
+        /// A stored value through the VOI, on the values Bits Stored can hold.
+        public func windowed(_ stored: Int64, bitsStored: Int) -> Int64 {
+            let maximum = Double((1 << bitsStored) - 1)
+            let value: Double
+            switch voi {
+            case .identity: return stored
+            case .window(let window): value = window.apply(Double(stored), minimum: 0, maximum: maximum)
+            case .table(let table): value = Double(table.entry(for: Int(clamping: stored))) * maximum / Double(max(1, table.maximumEntryValue))
+            }
+            return Int64(min(max(value, 0), maximum).rounded())
+        }
+    }
+
+    /// The VOI of a Data Type: its first window, else its first VOI LUT, else none, as PS3.3 C.7.6.23 takes it.
+    public enum VOI: Equatable, Sendable {
+        case identity
+        case window(DICOMWindow)
+        case table(DICOMLookupTable)
     }
 
     /// The RGB input of the blending of a path (RGB LUT Transfer Function, 0028,140F).
@@ -83,7 +104,8 @@ public struct DICOMEnhancedPalette: Equatable, Sendable {
             let entry = DICOMAttributeScope(item: item)
             let value = entry.strings("DataPathAssignment").first ?? ""
             guard let path = DataPath(rawValue: value) else { throw DICOMPixelDataError.invalidAttribute("DataPathAssignment", value) }
-            return Assignment(dataType: entry.strings("DataType").first ?? "", path: path, bitsMapped: entry.integer("BitsMappedToColorLookupTable"))
+            return Assignment(dataType: entry.strings("DataType").first ?? "", path: path, bitsMapped: entry.integer("BitsMappedToColorLookupTable"),
+                              voi: try Self.voi(entry))
         }
         var palettes: [String: PathPalette] = [:]
         for item in scope.items("EnhancedPaletteColorLookupTableSequence") {
@@ -182,6 +204,20 @@ public struct DICOMEnhancedPalette: Equatable, Sendable {
             pixels[index * 3 + 2] = color.blue
         }
         return DICOMRenderedImage(width: width, height: height, format: .rgb8, pixels: pixels)
+    }
+
+    private static func voi(_ entry: DICOMAttributeScope) throws -> VOI {
+        if let window = try DICOMWindow.windows(in: entry).first {
+            try window.validate()
+            return .window(window)
+        }
+        guard let item = entry.items("VOILUTSequence").first else { return .identity }
+        let lut = DICOMAttributeScope(item: item)
+        guard let descriptor = lut.element("LUTDescriptor") else {
+            throw DICOMPixelDataError.invalidLookupTable("VOILUTSequence", "missing LUT Descriptor")
+        }
+        return .table(try DICOMLookupTable(descriptor: descriptor, data: lut.element("LUTData"), signedFirstValue: false,
+                                           name: "VOILUTSequence"))
     }
 
     // MARK: Paths
