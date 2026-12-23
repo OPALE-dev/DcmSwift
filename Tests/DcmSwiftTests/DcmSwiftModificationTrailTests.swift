@@ -148,6 +148,42 @@ final class DcmSwiftModificationTrailTests: XCTestCase {
         }
     }
 
+    func testAnAttributeReadAsUNIsNotTakenForNonconforming() throws {
+        let spacing = DataElement(withTag: DataTag(withGroup: "0028", element: "0030"))
+        spacing.vr = .UN
+        XCTAssertTrue(spacing.setValue(Data("0.5\\0.5 ".utf8)))
+        XCTAssertFalse(DICOMModificationTrail.isNonconforming(spacing))
+    }
+
+    /// Private attributes added: with the creator added with them, or left out when their block had another one.
+    func testAPrivateAttributeAddedKeepsItsCreator() throws {
+        func add(_ element: String, _ value: String, to dataSet: DataSet) {
+            let made = DataElement(withTag: DataTag(withGroup: "0019", element: element))
+            made.vr = .LO
+            XCTAssertTrue(made.setValue(value))
+            if let old = dataSet.datasetElements.first(where: { $0.tagCode() == "0019" + element }) { _ = dataSet.remove(dataElement: old) }
+            dataSet.add(element: made)
+            dataSet.sortElements()
+        }
+        func recorded(_ original: DataSet, _ modified: DataSet) throws -> [String: String] {
+            try DICOMModificationTrail.recordOriginalAttributes(of: original, in: modified, reason: .correct, modifyingSystem: "DicomiX")
+            let item = try XCTUnwrap(try reread(modified).sequence(forTagName: "OriginalAttributesSequence")?.items.first)
+            let values = try XCTUnwrap((item.elements.first { $0.tagCode() == "04000550" } as? DataSequence)?.items.first)
+            return values.elements.reduce(into: [:]) { $0[$1.tagCode()] = $1.textValues?.first ?? "" }
+        }
+        let added = try fixture()
+        add("0010", "SYNTHETIC", to: added)
+        add("1001", "new", to: added)
+        XCTAssertEqual(try recorded(try fixture(), added), ["00190010": "SYNTHETIC", "00191001": ""])
+
+        let original = try fixture(), modified = try fixture()
+        add("0010", "BEFORE", to: original)
+        add("1001", "old", to: original)
+        add("0010", "AFTER", to: modified)
+        add("1002", "new", to: modified)
+        XCTAssertEqual(try recorded(original, modified), ["00190010": "BEFORE", "00191001": "old"])
+    }
+
     func testNothingIsRecordedWhenNothingChanged() throws {
         let modified = try fixture()
         modified.transferSyntax = TransferSyntax(TransferSyntax.implicitVRLittleEndian)

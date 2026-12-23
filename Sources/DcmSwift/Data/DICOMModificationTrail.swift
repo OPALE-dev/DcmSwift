@@ -180,23 +180,36 @@ public enum DICOMModificationTrail {
         modifiedAttributes.length = -1
         modifiedAttributes.dataset = modified
         let values = newItem(in: modifiedAttributes)
-        var before: [String: DataElement] = [:]
-        for element in original.datasetElements { before[element.tagCode().lowercased()] = element }
+        func byTag(_ elements: [DataElement]) -> [String: DataElement] {
+            elements.reduce(into: [:]) { $0[$1.tagCode().lowercased()] = $1 }
+        }
+        let before = byTag(original.datasetElements), after = byTag(modified.datasetElements)
         var nonconforming: [(element: DataElement, value: Data)] = []
-        var kept = recorded
-        for (index, element) in recorded.enumerated() {
-            // What does not conform is recorded as bytes, and empty as an Attribute (PS3.3 C.12.1.1.9.1).
-            if let old = before[element.tagCode().lowercased()], !(old is DataSequence), isNonconforming(old), let value = old.data, !value.isEmpty {
-                nonconforming.append((old, value))
-                kept[index] = empty(like: element)
-            }
+        var kept: [DataElement] = []
+        var creators: [String: DataElement] = [:]
+        for element in recorded {
+            let old = before[element.tagCode().lowercased()]
             // A private Attribute goes with its Private Creator, changed or not.
-            if let creator = creatorTag(of: element), let found = before[creator] ?? modified.datasetElements.first(where: { $0.tagCode().lowercased() == creator }),
-               !kept.contains(where: { $0.tagCode().lowercased() == creator }) {
-                kept.append(try copy(found))
+            if let tag = creatorTag(of: element) {
+                if old != nil {
+                    creators[tag] = before[tag]
+                } else if let previous = before[tag], previous.textValues != after[tag]?.textValues {
+                    // Added in a block that had another creator: it would be taken for one of its elements.
+                    continue
+                } else {
+                    creators[tag] = after[tag]
+                }
+            }
+            // What does not conform is recorded as bytes, and empty as an Attribute (PS3.3 C.12.1.1.9.1).
+            if let old, !(old is DataSequence), isNonconforming(old), old.data?.isEmpty == false {
+                nonconforming.append((old, old.encodedValueData(byteOrder: .LittleEndian)))
+                kept.append(empty(like: element))
+            } else {
+                kept.append(element)
             }
         }
-        for element in kept.sorted(by: { $0.tagCode().lowercased() < $1.tagCode().lowercased() }) {
+        let accompanied = try kept.filter { creators[$0.tagCode().lowercased()] == nil } + creators.values.map { try copy($0) }
+        for element in accompanied.sorted(by: { $0.tagCode().lowercased() < $1.tagCode().lowercased() }) {
             element.parent = values
             element.dataset = modified
             values.elements.append(element)
@@ -211,7 +224,7 @@ public enum DICOMModificationTrail {
             text("0400", "0564", .LO, String(sourceOfPreviousValues.prefix(64)), in: item, modified),
             text("0400", "0565", .CS, reason.rawValue, in: item, modified),
         ].compactMap { $0 }
-        return Array(kept.prefix(recorded.count))
+        return kept
     }
 
     /// Adds an Item for `equipment` to the Contributing Equipment Sequence
@@ -249,11 +262,13 @@ public enum DICOMModificationTrail {
 
     // MARK: Nonconforming values
 
-    /// Whether a value of an element breaks the rules of its Value Representation or Value Multiplicity.
+    /// Whether a value of an element breaks the rules of its Value Representation, as read, or its Value Multiplicity,
+    /// which bytes read as UN do not tell.
     static func isNonconforming(_ element: DataElement) -> Bool {
         DicomSpec.shared.validate(dataElement: element).contains {
             switch $0.diagnostic.template {
-            case .invalidValue, .undecodableText, .fixedWidthLength, .vmMismatch: true
+            case .invalidValue, .undecodableText, .fixedWidthLength: true
+            case .vmMismatch: element.vr != .UN
             default: false
             }
         }
