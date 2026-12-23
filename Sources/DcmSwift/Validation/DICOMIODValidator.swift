@@ -367,6 +367,7 @@ public final class DICOMIODSpecification: @unchecked Sendable {
     private static let ultrasoundViewTables: Set<String> = ["C.8-18", "C.8.24.3-1"]
     private static let viewMacros: Set<String> = ["10-24", "10-25"]
     private static let ultrasoundViewGroups = [4, 5, 6, 7, 12226]
+    static let ultrasoundViewSection = "C.8.5.6.1.19"
 
     private func build(_ id: String, visiting: inout Set<String>) -> [Node] {
         guard let table = tables[id], visiting.insert(id).inserted else { return [] }
@@ -477,6 +478,9 @@ public struct DICOMIODFinding: Equatable, Sendable, CustomStringConvertible {
     public let table: String
     /// The Context Group of a code outside its group, such as 4.
     public let contextGroup: Int?
+    /// The other groups the code may come from, and the section of PS3.3 that names them all in place of the table.
+    public private(set) var otherContextGroups: [Int] = []
+    private(set) var section: String?
     /// What was found, in English, after the attribute: « is missing (Type 1) ».
     public let message: String
     /// What was found, to translate; its arguments are the attribute Type,
@@ -499,11 +503,22 @@ public struct DICOMIODFinding: Equatable, Sendable, CustomStringConvertible {
         }
     }
 
+    /// The finding with the section that names its Context Groups.
+    func from(section: String, others: [Int]) -> Self {
+        var finding = self
+        finding.section = section
+        finding.otherContextGroups = others
+        return finding
+    }
+
     /// The part of the Standard that states the rule, such as "PS3.3 Table
     /// C.7-1" or "PS3.3 Table C.7-3, PS3.16 CID 4".
     public var reference: String {
         // An attribute outside the IOD names the section of the IOD; within
         // the Items of a Sequence, the table that defines the Sequence.
+        if let section, let contextGroup {
+            return "PS3.3 \(section), PS3.16 CID " + ([contextGroup] + otherContextGroups).map(String.init).joined(separator: ", ")
+        }
         let base = kind == .notInIOD && path.count < 2 ? "PS3.3 Section \(table)" : "PS3.3 Table \(table)"
         return base + (contextGroup.map { ", PS3.16 CID \($0)" } ?? "")
     }
@@ -757,10 +772,11 @@ public struct DICOMIODValidator: Sendable {
             case (.notAllowed, .defined): template = .codeNotInDefinedGroup
             }
             let written = "(\(code.value), \(code.scheme), \"\(code.meaning)\")"
-            state.findings.append(DICOMIODFinding(
+            let finding = DICOMIODFinding(
                 kind: .codeOutsideContextGroup, path: path, module: module, table: table,
                 diagnostic: DICOMDiagnostic(template, written, cids, name),
-                severity: template == .codeNotInDefinedGroup ? .error : .warning, contextGroup: group.cid))
+                severity: template == .codeNotInDefinedGroup ? .error : .warning, contextGroup: group.cid)
+            state.findings.append(others.isEmpty ? finding : finding.from(section: DICOMIODSpecification.ultrasoundViewSection, others: others))
         }
     }
 

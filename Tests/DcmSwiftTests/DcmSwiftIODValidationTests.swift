@@ -272,7 +272,10 @@ final class DcmSwiftIODValidationTests: XCTestCase {
                 _ = try Self.codeSequence("ViewCodeSequence", value, scheme, meaning, in: ultrasound)
                 let found = DICOMIODValidator().validate(ultrasound).findings.first { $0.path == ["00540220"] && $0.kind == .codeOutsideContextGroup }
                 XCTAssertEqual(found != nil, expected, "\(sopClass) \(meaning)")
-                if let found { XCTAssertTrue(found.message.contains("4, 5, 6, 7, 12226"), found.message) }
+                if let found {
+                    XCTAssertTrue(found.message.contains("4, 5, 6, 7, 12226"), found.message)
+                    XCTAssertEqual(found.reference, "PS3.3 C.8.5.6.1.19, PS3.16 CID 4, 5, 6, 7, 12226")
+                }
             }
         }
 
