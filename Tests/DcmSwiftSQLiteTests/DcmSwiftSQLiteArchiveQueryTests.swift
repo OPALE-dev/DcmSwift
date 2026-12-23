@@ -241,6 +241,16 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
             let found = try await archive.extendedFound(Self.identifier(level, keys), level: level, options: options)
             XCTAssertEqual(found.listed != nil, isListed, "\(level) \(keys)")
         }
+        // A key whose values are numbers, asked with relational queries, is a condition (Rows, US).
+        for (rows, isFound) in [(UInt16(64), true), (UInt16(512), false)] {
+            for level in ["STUDY", "SERIES", "IMAGE"] {
+                let identifier = Self.identifier(level, [:])
+                _ = identifier.set(value: rows, forTagName: "Rows")
+                let found = try await archive.extendedFound(identifier, level: level, options: options)
+                XCTAssertNil(found.listed)
+                XCTAssertEqual(found.count > 0, isFound, "\(level) \(rows)")
+            }
+        }
         // An instance of two modalities: the services read the instances, and answer as before.
         records[0].attributes["Modality"] = "MR\\CT"
         // Locations out of NFC order: by their bytes, in the index as in the services.
@@ -254,6 +264,15 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
         for (number, (lhs, rhs)) in zip(expected, found).enumerated() { XCTAssertEqual(lhs, rhs, "answer \(number)") }
         let mixed = try await archive.extendedFound(Self.identifier("SERIES", ["Modality": "MR"]), level: "SERIES", options: options)
         XCTAssertNil(mixed.listed)
+        // An empty value beside the Modality, as a deviant file has it: found, and counted once.
+        records[0].attributes["Modality"] = "MR\\"
+        try await archive.index([records[0]])
+        let series = try XCTUnwrap(records[0].attributes["SeriesInstanceUID"])
+        let asked = Self.identifier("SERIES", ["Modality": "MR", "SeriesInstanceUID": ""])
+        let direct = try await archive.extendedFind(asked, level: "SERIES", options: options)
+        XCTAssertTrue(direct.contains { $0.string(forTag: "SeriesInstanceUID") == series })
+        let page = try await archive.find(asked, range: 0..<1_000)
+        XCTAssertEqual(page.matches.count, page.total)
         // A document without a Study Instance UID, after the check of the others was kept.
         let before = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<1)
         XCTAssertNotNil(before)

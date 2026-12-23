@@ -630,11 +630,14 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
             if try step(check) == SQLITE_ROW { return nil }
             singleValued.insert(name)
         }
-        if let values = uids[modality] {
+        // Kept like the others: it reads every document of the Modality.
+        let modalityName = try uids[modality].map { collection.rawValue + "\u{0}" + modality + "\u{0}" + (try json($0)) }
+        if let values = uids[modality], let modalityName, !singleValued.contains(modalityName) {
             let several = try prepare("SELECT 1 FROM archive_values v WHERE v.collection=?1 AND v.tag=?2 AND v.value IN (SELECT value FROM json_each(?3)) AND EXISTS (SELECT 1 FROM archive_values o INDEXED BY archive_values_document WHERE o.collection=v.collection AND o.id=v.id AND o.tag=v.tag AND o.value<>v.value) LIMIT 1")
             defer { release(several) }
             for (offset, text) in [collection.rawValue, modality, try json(values)].enumerated() { try bind(text, to: several, at: Int32(offset + 1)) }
             if try step(several) == SQLITE_ROW { return nil }
+            singleValued.insert(modalityName)
         }
         var joins = "", texts: [String] = []
         for (number, (key, values)) in uids.sorted(by: { $0.key < $1.key }).enumerated() where key != modality && key != modalitiesInStudy {

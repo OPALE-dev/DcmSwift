@@ -222,8 +222,12 @@ extension DICOMArchive {
             guard let modalities = Self.literalModalities(identifier) else { return nil }
             if !modalities.isEmpty { values["00080061"] = modalities }
         }
+        // Read as the matcher reads them: a number (Rows) is a condition too, and a key that cannot be decoded throws.
+        let object = try DICOMJSON.object(identifier, options: .init(numbersAsStrings: true))
         for key in options.contains(.relational) ? Self.indexedKeys : Self.levels[...depth].flatMap(\.keys) where key != "TimezoneOffsetFromUTC" {
-            guard let asked = identifier.textValues(forTag: key), !DICOMQueryMatcher.isUniversal(asked) else { continue }
+            guard let attribute = object[Self.tags[key]!] as? [String: Any] else { continue }
+            let asked = DICOMQueryMatcher.strings(attribute)
+            guard !DICOMQueryMatcher.isUniversal(asked) else { continue }
             guard key == "Modality", asked.allSatisfy({ !$0.isEmpty && !$0.contains("*") && !$0.contains("?") }) else { return nil }
             values["00080060"] = asked
         }
@@ -240,7 +244,7 @@ extension DICOMArchive {
         ]))
         var groups: [String: [Record]] = [:]
         for record in documents.map(Self.record) {
-            if let modalities, !modalities.contains(record.attributes["Modality"] ?? "") { continue }
+            if let modalities, !Self.modalities(of: record).contains(where: modalities.contains) { continue }
             groups[record.attributes[unique] ?? "", default: []].append(record)
         }
         // An entity removed since it was listed has no response.

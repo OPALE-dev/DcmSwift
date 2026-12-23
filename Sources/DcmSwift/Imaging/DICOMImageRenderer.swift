@@ -250,9 +250,12 @@ public struct DICOMImageRenderer {
     /// does not map to a thickness, such as those of the pixels not measured, are left out.
     public func measuredWindow(frame: Int = 0) throws -> DICOMWindow? {
         guard description.photometricInterpretation.isMonochrome, scope.items("VOILUTSequence").isEmpty,
-              Self.showsMeasuredValues(modality: scope.strings("Modality").first), try windows(frame: frame).isEmpty else { return nil }
+              Self.showsMeasuredValues(modality: scope.strings("Modality").first),
+              // A window that cannot be read is none: the frame shows still.
+              (try? windows(frame: frame))?.isEmpty ?? true else { return nil }
         let values = try modalityValues(frame: frame)
-        guard let thicknessMap, thicknessMap.mapping != nil, description.sampleFormat == .integer else { return DICOMWindow(spanning: values) }
+        guard let thicknessMap, thicknessMap.mapping != nil, description.sampleFormat == .integer,
+              scope.items("ModalityLUTSequence").isEmpty else { return DICOMWindow(spanning: values) }
         let stored = try storedValues(frame: frame)
         return DICOMWindow(spanning: zip(stored, values).lazy.filter { thicknessMap.thickness(ofStored: Double($0.0)) != nil }.map(\.1))
             ?? DICOMWindow(spanning: values)

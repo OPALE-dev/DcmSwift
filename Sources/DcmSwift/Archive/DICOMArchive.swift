@@ -372,6 +372,11 @@ public actor DICOMArchive {
         lhs.location.utf8.lexicographicallyPrecedes(rhs.location.utf8)
     }
 
+    /// The values of Modality of a record, the empty ones of a deviant file (`MR\`) left out, as an index holds them.
+    static func modalities(of record: Record) -> [String] {
+        (record.attributes["Modality"] ?? "").components(separatedBy: "\\").filter { !$0.isEmpty }
+    }
+
     /// The Modalities in Study asked, when the index matches them by equality: empty without
     /// the key, nil for a wild card.
     static func literalModalities(_ identifier: DataSet) -> [String]? {
@@ -492,14 +497,14 @@ public actor DICOMArchive {
             guard let modalities = Self.literalModalities(identifier) else { return nil }
             if !modalities.isEmpty { uids["00080061"] = modalities }
         }
-        var conditions: [(String, String)] = []
+        var conditions: [(String, String)] = [], modality: String?
         for key in Self.levels[...depth].flatMap(\.keys) {
             guard let values = identifier.textValues(forTag: key) else { continue }
             let value = values.joined(separator: "\\")
             guard !value.isEmpty, value != "*" else { continue }
             if key == "Modality", !value.contains(where: { "*?\\".contains($0) }) {
                 uids["00080060"] = [value]
-                conditions.append((key, value))
+                modality = value
                 continue
             }
             // UID list matching is equality (PS3.4 C.2.2.2.2): the index answers it exactly.
@@ -517,7 +522,7 @@ public actor DICOMArchive {
         var groups: [String: [Record]] = [:]
         for record in documents.map(Self.record).sorted(by: Self.locationPrecedes) where conditions.allSatisfy({ key, value in
             DICOMQueryMatching.matches(record.attributes[key] ?? "", key: value, keyword: key)
-        }) {
+        }) && modality.map({ Self.modalities(of: record).contains($0) }) ?? true {
             groups[record.attributes[unique] ?? "", default: []].append(record)
         }
         return (page.values.compactMap { groups[$0] }, page.total)

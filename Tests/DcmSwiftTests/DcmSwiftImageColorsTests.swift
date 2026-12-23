@@ -185,7 +185,7 @@ final class DcmSwiftImageColorsTests: XCTestCase {
             let image = makeImage(frames: [[20, 30, 60]])
             image.set("Modality", [modality])
             if let center {
-                image.set("WindowCenter", [center])
+                image.set("WindowCenter", center.components(separatedBy: "\\"))
                 image.set("WindowWidth", ["10"])
             }
             return try DICOMImageRenderer(dataset: image.finish()).measuredWindow()
@@ -195,6 +195,7 @@ final class DcmSwiftImageColorsTests: XCTestCase {
         XCTAssertNil(try window("CT"))
         XCTAssertNil(try window("OPM", center: "30"))
         XCTAssertNotNil(try window("OPM", center: "nan"), "no window")
+        XCTAssertNotNil(try window("PT", center: "100\\50"), "two centers for a width")
     }
 
     func testHighAndLowBitsMakeOneIndexAndTablesWeigh() throws {
