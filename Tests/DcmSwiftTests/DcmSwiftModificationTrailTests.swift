@@ -182,6 +182,15 @@ final class DcmSwiftModificationTrailTests: XCTestCase {
         add("0010", "AFTER", to: modified)
         add("1002", "new", to: modified)
         XCTAssertEqual(try recorded(original, modified), ["00190010": "BEFORE", "00191001": "old"])
+
+        // A block without a creator, given one: the orphan is not said to be its element, in either order.
+        for (orphan, new) in [("1001", "1002"), ("1002", "1001")] {
+            let original = try fixture(), modified = try fixture()
+            add(orphan, "orphan", to: original)
+            add("0010", "ADDED", to: modified)
+            add(new, "new", to: modified)
+            XCTAssertEqual(try recorded(original, modified), ["00190010": "", "0019" + orphan: "orphan"])
+        }
     }
 
     func testNothingIsRecordedWhenNothingChanged() throws {

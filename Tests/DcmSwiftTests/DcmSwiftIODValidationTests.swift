@@ -263,6 +263,19 @@ final class DcmSwiftIODValidationTests: XCTestCase {
         _ = try Self.codeSequence("ViewCodeSequence", "81654009", "SCT", "Coronal", in: member)
         XCTAssertFalse(DICOMIODValidator().validate(member).findings.contains { $0.kind == .codeOutsideContextGroup })
 
+        // The view of an ultrasound image: the groups of PS3.3 C.8.5.6.1.19 in place of CID 26, in both its IODs.
+        for sopClass in ["1.2.840.10008.5.1.4.1.1.6.1", "1.2.840.10008.5.1.4.1.1.6.2"] {
+            for (value, scheme, meaning, expected) in [("38717003", "SCT", "Longitudinal", false), ("49370004", "SCT", "Lateral", false),
+                                                       ("399067008", "SCT", "Lateral projection", true)] {
+                let ultrasound = Self.secondaryCaptureImage()
+                _ = ultrasound.set(value: sopClass, forTagName: "SOPClassUID")
+                _ = try Self.codeSequence("ViewCodeSequence", value, scheme, meaning, in: ultrasound)
+                let found = DICOMIODValidator().validate(ultrasound).findings.first { $0.path == ["00540220"] && $0.kind == .codeOutsideContextGroup }
+                XCTAssertEqual(found != nil, expected, "\(sopClass) \(meaning)")
+                if let found { XCTAssertTrue(found.message.contains("4, 5, 6, 7, 12226"), found.message) }
+            }
+        }
+
         // Patient Species Code Sequence (0010,2202): Defined CID 7454, an
         // error when the group is not extensible, a warning otherwise.
         func terminology(extensible: Bool) throws -> DICOMTerminology {

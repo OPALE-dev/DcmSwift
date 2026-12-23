@@ -311,6 +311,8 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         /// The Context Group of the codes of a Code Sequence, from the
         /// inclusion of its code macro, when PS3.3 says Baseline or Defined.
         var contextGroup: (cid: Int, strength: ContextGroupStrength)?
+        /// Other groups the codes may come from as well.
+        var otherContextGroups: [Int] = []
         /// The condition of the inclusion that brought this attribute, as
         /// "if and only if Value Type (0040,A040) is NUM"; `nil` when the
         /// inclusion is unconditional, and unknown when it does not test
@@ -359,6 +361,13 @@ public final class DICOMIODSpecification: @unchecked Sendable {
         return nodes
     }
 
+    /// The view of an ultrasound image takes its codes from the groups of PS3.3 C.8.5.6.1.19, in place of those of the
+    /// macro that holds it (Tables 10-24 and 10-25: "unless otherwise specified in invocation"): in the View Code
+    /// Sequence (0054,0220) and in the View Modifier Code Sequence (0054,0222) alike.
+    private static let ultrasoundViewTables: Set<String> = ["C.8-18", "C.8.24.3-1"]
+    private static let viewMacros: Set<String> = ["10-24", "10-25"]
+    private static let ultrasoundViewGroups = [4, 5, 6, 7, 12226]
+
     private func build(_ id: String, visiting: inout Set<String>) -> [Node] {
         guard let table = tables[id], visiting.insert(id).inserted else { return [] }
         defer { visiting.remove(id) }
@@ -384,6 +393,13 @@ public final class DICOMIODSpecification: @unchecked Sendable {
                 if let cid = entry.contextGroup, let strength = entry.contextGroupStrength, entry.depth > 0,
                    entry.depth - 1 < stack.count {
                     stack[entry.depth - 1].contextGroup = (cid, strength)
+                }
+                if Self.ultrasoundViewTables.contains(id), Self.viewMacros.contains(include) {
+                    // The nodes are those of this inclusion alone: `build` makes them each time.
+                    for node in included + included.flatMap(\.children) where ["00540220", "00540222"].contains(node.tag) {
+                        node.contextGroup = (Self.ultrasoundViewGroups[0], .baseline)
+                        node.otherContextGroups = Array(Self.ultrasoundViewGroups.dropFirst())
+                    }
                 }
                 if entry.includeCondition != nil {
                     let inclusion: Node.Inclusion = entry.when.map { .when($0) } ?? .unknown
@@ -703,7 +719,7 @@ public struct DICOMIODValidator: Sendable {
             }
             if let sequence = element as? DataSequence {
                 if let group = node.contextGroup {
-                    checkCodes(of: sequence, group: group, path: location, module: module, table: node.table,
+                    checkCodes(of: sequence, group: group, others: node.otherContextGroups, path: location, module: module, table: node.table,
                                state: &state)
                 }
                 if !node.children.isEmpty {
@@ -724,10 +740,13 @@ public struct DICOMIODValidator: Sendable {
     /// a rule, such as all UCUM units, or including one, or unknown, is not
     /// checked.
     private func checkCodes(of sequence: DataSequence, group: (cid: Int, strength: DICOMIODSpecification.ContextGroupStrength),
-                            path: [String], module: String, table: String, state: inout State) {
-        guard let name = terminology.contextGroup(group.cid)?.name else { return }
+                            others: [Int] = [], path: [String], module: String, table: String, state: inout State) {
+        guard let first = terminology.contextGroup(group.cid)?.name else { return }
+        let name = ([first] + others.compactMap { terminology.contextGroup($0)?.name }).joined(separator: ", ")
+        let cids = ([group.cid] + others).map(String.init).joined(separator: ", ")
         for item in sequence.items {
             guard let code = DICOMCode(item: item) else { continue }
+            if others.contains(where: { terminology.membership(of: code, in: $0) == .member }) { continue }
             let template: DICOMDiagnosticTemplate
             let membership = terminology.membership(of: code, in: group.cid)
             if membership != .member, isDefinedByRule(group.cid) { continue }
@@ -740,7 +759,7 @@ public struct DICOMIODValidator: Sendable {
             let written = "(\(code.value), \(code.scheme), \"\(code.meaning)\")"
             state.findings.append(DICOMIODFinding(
                 kind: .codeOutsideContextGroup, path: path, module: module, table: table,
-                diagnostic: DICOMDiagnostic(template, written, String(group.cid), name),
+                diagnostic: DICOMDiagnostic(template, written, cids, name),
                 severity: template == .codeNotInDefinedGroup ? .error : .warning, contextGroup: group.cid))
         }
     }

@@ -187,16 +187,18 @@ public enum DICOMModificationTrail {
         var nonconforming: [(element: DataElement, value: Data)] = []
         var kept: [DataElement] = []
         var creators: [String: DataElement] = [:]
+        // The blocks with an element replaced or removed: a single creator for each, whatever the order of the tags.
+        let previousBlocks = Set(recorded.filter { before[$0.tagCode().lowercased()] != nil }.compactMap(creatorTag))
         for element in recorded {
             let old = before[element.tagCode().lowercased()]
             // A private Attribute goes with its Private Creator, changed or not.
             if let tag = creatorTag(of: element) {
-                if old != nil {
+                if previousBlocks.contains(tag) {
+                    // The block as it was. An element added under another creator would be taken for one of it.
+                    if old == nil, before[tag]?.textValues != after[tag]?.textValues { continue }
                     creators[tag] = before[tag]
-                } else if let previous = before[tag], previous.textValues != after[tag]?.textValues {
-                    // Added in a block that had another creator: it would be taken for one of its elements.
-                    continue
                 } else {
+                    if before[tag] != nil, before[tag]?.textValues != after[tag]?.textValues { continue }
                     creators[tag] = after[tag]
                 }
             }
