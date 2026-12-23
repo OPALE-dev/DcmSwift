@@ -161,10 +161,40 @@ final class DcmSwiftImageColorsTests: XCTestCase {
             image.set("WindowWidth", ["100"], in: item)
             image.set("VOILUTFunction", ["LINEAR_EXACT"], in: item)
         }, [0, 128, 255])
-        XCTAssertThrowsError(try rendered { item, image in
-            image.set("WindowCenter", ["100"], in: item)
-            image.set("WindowWidth", ["0"], in: item)
-        })
+        // A window that cannot be used leaves the frames as they are, and says why.
+        for (center, width) in [("100", "0"), ("nan", "256"), ("inf", "inf"), ("100\\50", "20")] {
+            XCTAssertEqual(try rendered { item, image in
+                image.set("WindowCenter", center.components(separatedBy: "\\"), in: item)
+                image.set("WindowWidth", [width], in: item)
+            }, [0, 100, 200], "\(center), \(width)")
+        }
+        let wrong = makeImage(frames: [[0]])
+        wrong.sequence("DataFrameAssignmentSequence", items: [{ item in
+            wrong.set("DataType", ["TISSUE_INTENSITY"], in: item)
+            wrong.set("DataPathAssignment", ["PRIMARY_SINGLE"], in: item)
+            wrong.set("WindowCenter", ["100"], in: item)
+            wrong.set("WindowWidth", ["0"], in: item)
+        }])
+        let palette = try XCTUnwrap(try DICOMEnhancedPalette(in: wrong.finish()))
+        XCTAssertEqual(palette.assignments.first?.voi, .identity)
+        XCTAssertNotNil(palette.assignments.first?.voiProblem)
+    }
+
+    func testAMeasuringImageWithoutAWindowSpansItsValues() throws {
+        func window(_ modality: String, center: String? = nil) throws -> DICOMWindow? {
+            let image = makeImage(frames: [[20, 30, 60]])
+            image.set("Modality", [modality])
+            if let center {
+                image.set("WindowCenter", [center])
+                image.set("WindowWidth", ["10"])
+            }
+            return try DICOMImageRenderer(dataset: image.finish()).measuredWindow()
+        }
+        XCTAssertEqual(try window("OPM"), DICOMWindow(center: 40, width: 40, function: .linearExact))
+        XCTAssertEqual(try window("PT")?.width, 40)
+        XCTAssertNil(try window("CT"))
+        XCTAssertNil(try window("OPM", center: "30"))
+        XCTAssertNotNil(try window("OPM", center: "nan"), "no window")
     }
 
     func testHighAndLowBitsMakeOneIndexAndTablesWeigh() throws {

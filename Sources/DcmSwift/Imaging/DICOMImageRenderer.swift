@@ -45,6 +45,18 @@ public struct DICOMWindow: Equatable, Sendable {
         self.function = function
     }
 
+    /// The window from the least to the greatest of finite values; nil without one.
+    public init?(spanning values: some Sequence<Double>) {
+        var low = Double.infinity, high = -Double.infinity
+        for value in values where value.isFinite {
+            low = min(low, value)
+            high = max(high, value)
+        }
+        guard low <= high else { return nil }
+        let width = max(high - low, 1e-6)
+        self.init(center: low + width / 2, width: width, function: .linearExact)
+    }
+
     /// Maps an input value to `minimum...maximum` with the normative
     /// pseudo-code of the selected function.
     public func apply(_ x: Double, minimum: Double = 0, maximum: Double = 255) -> Double {
@@ -76,10 +88,12 @@ public struct DICOMWindow: Equatable, Sendable {
         guard let function = DICOMWindow.Function(rawValue: functionName) else {
             throw DICOMPixelDataError.invalidAttribute("VOILUTFunction", functionName)
         }
-        return zip(centers, widths).map { DICOMWindow(center: $0, width: $1, function: function) }
+        // A center or a width that is no number ("nan", "1e999") makes no window.
+        return zip(centers, widths).map { DICOMWindow(center: $0, width: $1, function: function) }.filter { $0.center.isFinite && $0.width.isFinite }
     }
 
     func validate() throws {
+        guard center.isFinite, width.isFinite else { throw DICOMPixelDataError.invalidAttribute("WindowCenter", "\(center), \(width)") }
         switch function {
         case .linear:
             guard width >= 1 else { throw DICOMPixelDataError.invalidAttribute("WindowWidth", "\(width) is below 1") }
@@ -155,6 +169,8 @@ public struct DICOMImageRenderer {
     /// Encapsulated Pixel Data, decoded frame by frame by a registered codec.
     public let encapsulatedPixelData: DICOMEncapsulatedPixelData?
     private let scope: DICOMAttributeScope
+    /// The thickness map the image is, if it is one.
+    private let thicknessMap: DICOMOphthalmicThicknessMap?
     private let shared: DICOMAttributeScope?
     private let perFrame: [DICOMAttributeScope]
 
@@ -190,6 +206,7 @@ public struct DICOMImageRenderer {
             self.description = pixelData.description
         }
         self.scope = scope
+        thicknessMap = DICOMOphthalmicThicknessMap(dataSet: dataset)
         self.shared = scope.items("SharedFunctionalGroupsSequence").first.map(DICOMAttributeScope.init(item:))
         self.perFrame = scope.items("PerFrameFunctionalGroupsSequence").map(DICOMAttributeScope.init(item:))
     }
@@ -219,6 +236,26 @@ public struct DICOMImageRenderer {
     public func windows(frame: Int = 0) throws -> [DICOMWindow] {
         let source = macro("FrameVOILUTSequence", frame: frame) ?? scope
         return try DICOMWindow.windows(in: source)
+    }
+
+    /// Whether an image of a modality, without a window nor a VOI LUT, is better shown over the values of
+    /// its frame than over the possible ones: NM and PET count or measure activity, an ophthalmic map (OPM)
+    /// a thickness in micrometers, in 16 bits of which their values are a small part.
+    public static func showsMeasuredValues(modality: String?) -> Bool {
+        ["NM", "PT", "OPM"].contains(modality?.trimmingCharacters(in: CharacterSet(charactersIn: " \0")).uppercased() ?? "")
+    }
+
+    /// The window over the values a frame measures, for an image ``showsMeasuredValues(modality:)`` tells
+    /// without a window nor a VOI LUT of its own; nil for another. The values an Ophthalmic Thickness Map
+    /// does not map to a thickness, such as those of the pixels not measured, are left out.
+    public func measuredWindow(frame: Int = 0) throws -> DICOMWindow? {
+        guard description.photometricInterpretation.isMonochrome, scope.items("VOILUTSequence").isEmpty,
+              Self.showsMeasuredValues(modality: scope.strings("Modality").first), try windows(frame: frame).isEmpty else { return nil }
+        let values = try modalityValues(frame: frame)
+        guard let thicknessMap, thicknessMap.mapping != nil, description.sampleFormat == .integer else { return DICOMWindow(spanning: values) }
+        let stored = try storedValues(frame: frame)
+        return DICOMWindow(spanning: zip(stored, values).lazy.filter { thicknessMap.thickness(ofStored: Double($0.0)) != nil }.map(\.1))
+            ?? DICOMWindow(spanning: values)
     }
 
     private var modalityLookupTable: DICOMLookupTable? {
@@ -483,7 +520,8 @@ public struct DICOMImageRenderer {
         guard let palette = try enhancedPalette(), let frames = try blendedFrames(with: frame) else { return nil }
         func input(_ path: DICOMEnhancedPalette.DataPath) throws -> (stored: [Int64], bitsMapped: Int?)? {
             guard let index = frames[path] else { return nil }
-            let assignment = palette.assignments.first { $0.path == path }
+            // The Item of the frame's own Data Type: two may share a path.
+            let assignment = DICOMEnhancedPalette.dataType(of: scope, frame: index).flatMap(palette.assignment(of:))
             var stored = try storedValues(frame: index)
             if let assignment, assignment.voi != .identity {
                 stored = stored.map { assignment.windowed($0, bitsStored: description.bitsStored) }
