@@ -70,6 +70,33 @@ final class DcmSwiftDecompressionTests: XCTestCase {
         _ = huge.set(value: UInt16(4096), forTagName: "Columns")
         XCTAssertThrowsError(try DICOMDecompression.decompress(huge, from: item.transferSyntaxUID))
 
+        // Samples of 1 bit are packed: 8 to a byte.
+        let segments = DataSet()
+        for (name, value) in [("Rows", 16), ("Columns", 16), ("SamplesPerPixel", 1), ("BitsAllocated", 1), ("BitsStored", 1),
+                              ("HighBit", 0), ("PixelRepresentation", 0)] {
+            _ = segments.set(value: UInt16(value), forTagName: name)
+        }
+        _ = segments.set(value: "MONOCHROME2", forTagName: "PhotometricInterpretation")
+        _ = segments.set(value: "2", forTagName: "NumberOfFrames")
+        let bits = Data((0..<64).map { UInt8($0 * 3) })
+        _ = segments.set(value: bits, forTagName: "PixelData")
+        segments.transferSyntax = TransferSyntax(TransferSyntax.explicitVRLittleEndian)
+        let deflated = "1.2.840.10008.1.2.8.1"
+        let sequence = PixelSequence(withTag: DataTag(withGroup: "7fe0", element: "0010"))
+        sequence.vr = .OB
+        sequence.length = -1
+        for value in try [Data()] + [bits.prefix(32), bits.suffix(32)].map({ try DICOMDeflate.compress(Data($0)) }) {
+            let fragment = DataItem(withTag: DataTag(withGroup: "fffe", element: "e000"), parent: sequence)
+            fragment.data = value.count % 2 == 1 ? value + Data([0]) : value
+            fragment.length = fragment.data.count
+            sequence.items.append(fragment)
+        }
+        if let native = segments.element(forTagName: "PixelData") { _ = segments.remove(dataElement: native) }
+        sequence.dataset = segments
+        segments.add(element: sequence)
+        try DICOMDecompression.decompress(segments, from: deflated, maximumLength: bits.count)
+        XCTAssertEqual(segments.element(forTagName: "PixelData")?.data, bits)
+
         let extended = try dataSet()
         try DICOMDecompression.decompress(extended, from: item.transferSyntaxUID, maximumLength: frames.count)
         _ = try DICOMCompression.compress(extended, from: TransferSyntax.explicitVRLittleEndian, to: .jpegLSLossless, offsetTable: .extended)

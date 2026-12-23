@@ -37,7 +37,8 @@ public enum DICOMDecompression {
     }
 
     /// The most bytes of native Pixel Data an instance is decompressed to in memory to be sent:
-    /// a peer that retrieves a whole slide must not exhaust it.
+    /// a peer that retrieves a whole slide must not exhaust it. It holds for every sender,
+    /// C-STORE as C-MOVE and C-GET; a file is converted up to 4 GiB.
     public static let maximumSentLength = 1 << 30
 
     /// The most bytes an element of defined length holds (PS3.5 7.1.1).
@@ -60,10 +61,12 @@ public enum DICOMDecompression {
         let description = encapsulated.description, limit = min(maximumLength, maximumElementLength)
         // Each step told apart: a declared size may overflow.
         var expected = description.numberOfFrames
-        for factor in [description.rows, description.columns, description.samplesPerPixel, (description.bitsAllocated + 7) / 8] {
+        for factor in [description.rows, description.columns, description.samplesPerPixel, description.bitsAllocated] {
             let (product, overflow) = expected.multipliedReportingOverflow(by: factor)
             expected = overflow ? .max : product
         }
+        // In bits until here: samples of 1 bit are packed.
+        expected /= 8
         func check(_ length: Int) throws {
             guard length <= limit else { throw DICOMPixelDataError.limitExceeded("native Pixel Data", value: length, limit: limit) }
         }
