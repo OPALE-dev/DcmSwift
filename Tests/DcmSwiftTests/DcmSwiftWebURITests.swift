@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 @testable import DcmSwift
 
 /// The URI Service (WADO-URI, PS3.18 9): DICOMwebClient against
@@ -223,7 +226,9 @@ final class DcmSwiftWebURITests: XCTestCase {
         XCTAssertEqual(object.data, try DcmSwiftWebServerTests.mrPart10())
         let wadl = try await root.capabilities()
         XCTAssertTrue(wadl.contains("<resource path=\"wado\"><method name=\"GET\" id=\"RetrieveURI\">"), wadl)
-        XCTAssertNoThrow(try XMLDocument(xmlString: wadl))
+        // XMLDocument is not on iOS.
+        let parser = XMLParser(data: Data(wadl.utf8))
+        XCTAssertTrue(parser.parse(), parser.parserError.map(String.init(describing:)) ?? "not well formed")
 
         // A service whose URL has its own query keeps it.
         let withQuery = DICOMwebClient(baseURI: "http://127.0.0.1:\(port)/dicomweb/wado?site=1")
