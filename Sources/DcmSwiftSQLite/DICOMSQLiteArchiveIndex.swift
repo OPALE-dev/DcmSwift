@@ -1,5 +1,6 @@
 import CSQLite
 import DcmSwift
+import Dispatch
 import Foundation
 
 /// The connection and the statements kept prepared on it. Used only from the
@@ -16,6 +17,19 @@ private final class SQLiteConnection: @unchecked Sendable {
     }
 }
 
+/// Runs the jobs of an index on a queue of its own: SQLite blocks its thread on the disk and on its locks, and the
+/// threads Swift tasks share are too few to be held so.
+private final class SQLiteQueue: SerialExecutor {
+    private let queue = DispatchQueue(label: "DcmSwift.DICOMSQLiteArchiveIndex")
+
+    func enqueue(_ job: UnownedJob) {
+        let executor = asUnownedSerialExecutor()
+        queue.async { job.runSynchronously(on: executor) }
+    }
+
+    func asUnownedSerialExecutor() -> UnownedSerialExecutor { UnownedSerialExecutor(ordinary: self) }
+}
+
 /// A standalone SQLite archive index. It keeps one JSON document per
 /// collection/identifier and indexes top-level UI values, and the values of
 /// the usual query keys (`indexedKeys`), for safe C-FIND candidate pruning:
@@ -27,6 +41,10 @@ private final class SQLiteConnection: @unchecked Sendable {
 public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
     public let path: String
     private let connection: SQLiteConnection
+    private let queue = SQLiteQueue()
+
+    /// The index runs on a queue of its own, not on the threads Swift tasks share.
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     public init(path: String) throws {
         self.path = path
