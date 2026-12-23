@@ -635,8 +635,13 @@ struct DICOMRequestDispatcher: Sendable {
             guard selected.sopClassUID == item.sopClassUID, selected.sopInstanceUID == item.sopInstanceUID else {
                 throw DICOMServiceError(status: .unableToProcess, comment: "Representation changed DICOM identity")
             }
-            let status = try await association.store(selected, moveOriginator: moveOriginator)
-            switch status.category {
+            // Compressed in a syntax the receiver did not accept: decompressed rather than failed.
+            let sent = try await association.send(selected, moveOriginator: moveOriginator, decompressing: true)
+            if sent.decompressed {
+                association.runtime.logger.info(
+                    "\(item.sopInstanceUID) decompressed from \(selected.transferSyntaxUID) and sent in \(sent.transferSyntaxUID)")
+            }
+            switch sent.status.category {
             case .success: state.progress.completed += 1
             case .warning: state.progress.warning += 1
             default:

@@ -488,6 +488,54 @@ final class DcmSwiftNetworkIntegrationTests: XCTestCase {
         XCTAssertEqual(Set(received.map(\.transferSyntaxUID)), [TransferSyntax.explicitVRLittleEndian, "1.2.840.10008.1.2.5"])
     }
 
+    /// An instance compressed in a syntax the receiver does not accept is decompressed, by C-GET and by C-MOVE
+    /// (PS3.4 C.4.2, C.4.3); one it cannot decode still fails.
+    func testRetrieveDecompressesWhatTheReceiverRefuses() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Corpus/US_RLELossless_MULTI_PALETTE_COLOR_8.dcm")
+        let rle = try DICOMRetrieveItem(file: url)
+        let native = try DICOMDecompression.decompressed(rle)
+        let expected = try DICOMDataSetCoding.decode(native.payload.data(), transferSyntax: native.transferSyntaxUID)
+            .element(forTagName: "PixelData")?.data
+        XCTAssertNotNil(expected)
+        let broken = DICOMRetrieveItem(sopClassUID: rle.sopClassUID, sopInstanceUID: "1.2.3.78",
+                                       transferSyntaxUID: rle.transferSyntaxUID, payload: .init(data: Data([0, 1, 2])))
+        let identifier = DataSet()
+        _ = identifier.set(value: "STUDY", forTagName: "QueryRetrieveLevel")
+        _ = identifier.set(value: "1.2.3", forTagName: "StudyInstanceUID")
+
+        let got = MemoryStorage(), moved = MemoryStorage()
+        var uncompressedOnly = configuration("DEST")
+        uncompressedOnly.storageTransferSyntaxes = DICOMTransferSyntaxes.uncompressed
+        let destination = try DICOMServer(configuration: uncompressedOnly, storage: moved)
+        try await withServer(destination) { destinationPort in
+            let server = try DICOMServer(configuration: configuration(), retrieve: FixedRetrieve(items: [rle, broken], destinations: [
+                "DEST": DICOMRemoteNode(aeTitle: "DEST", host: "127.0.0.1", port: destinationPort)]))
+            try await withServer(server) { port in
+                let (proposals, roles) = DICOMPresentationContextProposal.getProposals(
+                    informationModel: DICOMSOPClass.studyRootGet, sopClasses: [rle.sopClassUID], compressed: [])
+                let remote = DICOMRemoteNode(aeTitle: "SCP", host: "127.0.0.1", port: port)
+                let get = try await client().withAssociation(
+                    to: remote, presentationContexts: proposals, roleSelections: roles, storage: got
+                ) { try await $0.get(identifier) }
+                XCTAssertEqual(get.progress.completed, 1)
+                XCTAssertEqual(get.progress.failed, 1)
+                let move = try await client().withAssociation(
+                    to: remote, presentationContexts: .proposals(abstractSyntaxes: [DICOMSOPClass.studyRootMove])
+                ) { try await $0.move(identifier, destination: "DEST") }
+                XCTAssertEqual(move.progress.completed, 1)
+                XCTAssertEqual(move.progress.failed, 1)
+            }
+        }
+        for storage in [got, moved] {
+            let received = storage.received.withLockedValue { $0 }
+            XCTAssertEqual(received.map(\.sopInstanceUID), [rle.sopInstanceUID])
+            let item = try XCTUnwrap(received.first)
+            XCTAssertTrue(DICOMTransferSyntaxes.uncompressed.contains(item.transferSyntaxUID))
+            XCTAssertEqual(try item.dataSet().element(forTagName: "PixelData")?.data, expected)
+        }
+    }
+
     func testFindStreamsMatchesAndCancels() async throws {
         let query = CountingQuery(count: 500)
         let server = try DICOMServer(configuration: configuration(), query: query)
