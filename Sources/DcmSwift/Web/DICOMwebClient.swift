@@ -294,22 +294,28 @@ public final class DICOMwebClient: Sendable {
     }
 
     /// Changes the state of a workitem (PS3.18 11.7): IN PROGRESS with a new Transaction UID, then COMPLETED or
-    /// CANCELED with the same.
-    public func changeWorkitemState(_ uid: String, to state: String, transactionUID: String) async throws {
+    /// CANCELED with the same. `requester` is the AE Title of the user agent (PS3.18 Table 11.7.2.1-1): optional,
+    /// but some servers, dcm4chee-arc among them, refuse a request without it.
+    public func changeWorkitemState(_ uid: String, to state: String, transactionUID: String, requester: String? = nil) async throws {
         let dataSet = DataSet()
         _ = dataSet.set(value: state, forTagName: "ProcedureStepState")
         _ = dataSet.set(value: transactionUID, forTagName: "TransactionUID")
-        let response = try await execute(.PUT, "/workitems/" + Self.component(uid) + "/state", accept: DICOMwebMediaType.dicomJSON.description,
+        let response = try await execute(.PUT, "/workitems/" + Self.component(uid) + "/state" + Self.requesterQuery(requester), accept: DICOMwebMediaType.dicomJSON.description,
                                          contentType: DICOMwebMediaType.dicomJSON.description, body: .bytes(try DICOMJSON.encode([dataSet])))
         try Self.check(response, try await Self.collect(response.body))
     }
 
-    /// Asks the performer of a workitem to cancel it (PS3.18 11.8), with the reason given, if any.
-    public func requestWorkitemCancellation(_ uid: String, reason: DataSet? = nil) async throws {
-        let response = try await execute(.POST, "/workitems/" + Self.component(uid) + "/cancelrequest",
+    /// Asks the performer of a workitem to cancel it (PS3.18 11.8), with the reason and the AE Title of the user
+    /// agent given, if any.
+    public func requestWorkitemCancellation(_ uid: String, reason: DataSet? = nil, requester: String? = nil) async throws {
+        let response = try await execute(.POST, "/workitems/" + Self.component(uid) + "/cancelrequest" + Self.requesterQuery(requester),
                                          accept: DICOMwebMediaType.dicomJSON.description, contentType: DICOMwebMediaType.dicomJSON.description,
                                          body: .bytes(try DICOMJSON.encode([reason ?? DataSet()])))
         try Self.check(response, try await Self.collect(response.body))
+    }
+
+    private static func requesterQuery(_ aeTitle: String?) -> String {
+        aeTitle.map { "?requester=" + component($0) } ?? ""
     }
 
     /// What a subscription is to (PS3.18 11.10): one workitem, every workitem, or those matching a query.

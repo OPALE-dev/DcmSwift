@@ -318,8 +318,8 @@ As a user agent, <code>DICOMwebClient</code> calls each transaction in DICOM
 JSON: <code>searchWorkitems(query:)</code>, <code>workitem(_:)</code>,
 <code>createWorkitem(_:uid:)</code> (the Workitem UID in the query),
 <code>updateWorkitem(_:changes:transactionUID:)</code> (the Transaction UID as
-the bare query), <code>changeWorkitemState(_:to:transactionUID:)</code>,
-<code>requestWorkitemCancellation(_:reason:)</code>,
+the bare query), <code>changeWorkitemState(_:to:transactionUID:requester:)</code>,
+<code>requestWorkitemCancellation(_:reason:requester:)</code>,
 <code>subscribe(_:to:deletionLock:)</code> to one workitem, every workitem or
 those matching a <code>filter</code>, <code>unsubscribe(_:from:)</code> and
 <code>suspendGlobalSubscription(_:filtered:)</code>.

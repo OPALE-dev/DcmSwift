@@ -74,7 +74,7 @@ final class DcmSwiftUPSRESTClientTests: XCTestCase {
         XCTAssertEqual(current.dataSet?.string(forTag: "ProcedureStepState"), "IN PROGRESS")
         XCTAssertEqual(current.dataSet?.string(forTag: "InputReadinessState"), "INCOMPLETE")
 
-        try await client.requestWorkitemCancellation(uid)
+        try await client.requestWorkitemCancellation(uid, requester: "READER 1")
         // Canceled with its reason (PS3.4 CC.2.5.1.3).
         let reason = try DICOMJSON.dataSet(["00741002": ["vr": "SQ", "Value": [["0074100E": ["vr": "SQ", "Value": [[
             "00080100": value("SH", "110513"), "00080102": value("SH", "DCM"), "00080104": value("LO", "Discontinued for unspecified reason"),
@@ -139,7 +139,7 @@ final class DcmSwiftUPSRESTClientTests: XCTestCase {
             }
             return reports
         }
-        try await client.changeWorkitemState(uid, to: "IN PROGRESS", transactionUID: "2.25.8")
+        try await client.changeWorkitemState(uid, to: "IN PROGRESS", transactionUID: "2.25.8", requester: "READER 1")
         let timeout = Task { try await Task.sleep(for: .seconds(10)); received.cancel() }
         let reports = try await received.value
         timeout.cancel()
@@ -147,6 +147,8 @@ final class DcmSwiftUPSRESTClientTests: XCTestCase {
         XCTAssertEqual(state.workitemUID, uid)
         XCTAssertEqual(state.eventType, 1)
         XCTAssertEqual(try state.dataSet().string(forTag: "ProcedureStepState"), "IN PROGRESS")
+        // The requester parameter becomes the Requesting AE of the report (PS3.18 Table 11.7.2.1-1).
+        XCTAssertEqual(try state.dataSet().string(forTag: "RequestingAE"), "READER 1")
 
         connection.close()
         var gone = false
