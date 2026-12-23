@@ -36,6 +36,13 @@ public enum DICOMDecompression {
         !DICOMAssociation.isUncompressed(transferSyntaxUID) && DICOMCodecRegistry.decoder(for: transferSyntaxUID) != nil
     }
 
+    /// The most bytes of native Pixel Data an instance is decompressed to in memory to be sent:
+    /// a peer that retrieves a whole slide must not exhaust it.
+    public static let maximumSentLength = 1 << 30
+
+    /// The most bytes an element of defined length holds (PS3.5 7.1.1).
+    static let maximumElementLength = 0xFFFF_FFFE
+
     /// Replaces the encapsulated Pixel Data of a data set by its decoded
     /// frames, and its Image Pixel attributes by those of the decoded frames.
     ///
@@ -43,21 +50,39 @@ public enum DICOMDecompression {
     ///   - dataSet: the data set, changed in place; its Transfer Syntax
     ///     becomes Explicit VR Little Endian.
     ///   - transferSyntax: the Transfer Syntax its Pixel Data is encoded in.
+    ///   - maximumLength: the most bytes of native Pixel Data, 4 GiB at most.
     /// - Throws: `DICOMPixelDataError` or `DICOMCodecError` when a frame
-    ///   cannot be decoded.
-    public static func decompress(_ dataSet: DataSet, from transferSyntax: String) throws {
+    ///   cannot be decoded; `DICOMPixelDataError.limitExceeded`, before any
+    ///   frame is decoded, when they would exceed `maximumLength`.
+    public static func decompress(_ dataSet: DataSet, from transferSyntax: String, maximumLength: Int = Int(UInt32.max) - 1) throws {
         dataSet.transferSyntax = TransferSyntax(transferSyntax)
         let encapsulated = try DICOMEncapsulatedPixelData(dataset: dataSet)
+        let description = encapsulated.description, limit = min(maximumLength, maximumElementLength)
+        // Each step told apart: a declared size may overflow.
+        var expected = description.numberOfFrames
+        for factor in [description.rows, description.columns, description.samplesPerPixel, (description.bitsAllocated + 7) / 8] {
+            let (product, overflow) = expected.multipliedReportingOverflow(by: factor)
+            expected = overflow ? .max : product
+        }
+        func check(_ length: Int) throws {
+            guard length <= limit else { throw DICOMPixelDataError.limitExceeded("native Pixel Data", value: length, limit: limit) }
+        }
+        try check(expected)
         var pixels = Data()
         var decoded: DICOMPixelDescription?
         for frame in 0..<encapsulated.description.numberOfFrames {
             let result = try encapsulated.decodedFrame(frame)
             decoded = decoded ?? result.description
+            // The codestream may hold deeper samples than declared.
+            try check(pixels.count + result.data.count)
             pixels.append(result.data)
         }
         guard let decoded else { throw DICOMCommandError("no frame to decode") }
         if pixels.count % 2 == 1 { pixels.append(0) }
-        if let element = dataSet.element(forTagName: "PixelData") { _ = dataSet.remove(dataElement: element) }
+        // The offsets of the fragments go with them.
+        for name in ["PixelData", "ExtendedOffsetTable", "ExtendedOffsetTableLengths"] {
+            if let element = dataSet.element(forTagName: name) { _ = dataSet.remove(dataElement: element) }
+        }
         _ = dataSet.set(value: decoded.photometricInterpretation.rawValue, forTagName: "PhotometricInterpretation")
         _ = dataSet.set(value: UInt16(decoded.bitsAllocated), forTagName: "BitsAllocated")
         _ = dataSet.set(value: UInt16(decoded.bitsStored), forTagName: "BitsStored")
@@ -86,13 +111,14 @@ public enum DICOMDecompression {
     /// - Returns: the same instance, its data set decompressed and encoded
     ///   in Explicit VR Little Endian.
     /// - Throws: `DICOMCodecError.unsupportedTransferSyntax` without a
-    ///   decoder, or the error of a frame that cannot be decoded.
+    ///   decoder, the error of a frame that cannot be decoded, or
+    ///   `DICOMPixelDataError.limitExceeded` above ``maximumSentLength``.
     public static func decompressed(_ item: DICOMRetrieveItem) throws -> DICOMRetrieveItem {
         guard canDecompress(item.transferSyntaxUID) else {
             throw DICOMCodecError.unsupportedTransferSyntax(item.transferSyntaxUID)
         }
         let dataSet = try DICOMDataSetCoding.decode(item.payload.data(), transferSyntax: item.transferSyntaxUID)
-        try decompress(dataSet, from: item.transferSyntaxUID)
+        try decompress(dataSet, from: item.transferSyntaxUID, maximumLength: maximumSentLength)
         return DICOMRetrieveItem(
             sopClassUID: item.sopClassUID, sopInstanceUID: item.sopInstanceUID,
             transferSyntaxUID: TransferSyntax.explicitVRLittleEndian,

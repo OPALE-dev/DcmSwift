@@ -53,6 +53,32 @@ final class DcmSwiftDecompressionTests: XCTestCase {
         XCTAssertThrowsError(try DICOMDecompression.decompressed(try DICOMRetrieveItem(file: corpus("CT_ExplicitVRLittleEndian_SINGLE_MONOCHROME2_16.dcm"))))
     }
 
+    /// An instance whose native Pixel Data would exceed the limit is refused before a frame is decoded, and the
+    /// Extended Offset Table goes with the fragments it describes.
+    func testLengthLimitAndExtendedOffsetTable() throws {
+        let item = try DICOMRetrieveItem(file: corpus("US_RLELossless_MULTI_PALETTE_COLOR_8.dcm"))
+        func dataSet() throws -> DataSet { try DICOMDataSetCoding.decode(item.payload.data(), transferSyntax: item.transferSyntaxUID) }
+        let (frames, _) = try decodedFrames(corpus("US_RLELossless_MULTI_PALETTE_COLOR_8.dcm"))
+        let refused = try dataSet()
+        XCTAssertThrowsError(try DICOMDecompression.decompress(refused, from: item.transferSyntaxUID, maximumLength: frames.count - 1)) {
+            guard case DICOMPixelDataError.limitExceeded = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertNotNil(refused.element(forTagName: "PixelData"))
+        let huge = try dataSet()
+        _ = huge.set(value: "200000", forTagName: "NumberOfFrames")
+        _ = huge.set(value: UInt16(4096), forTagName: "Rows")
+        _ = huge.set(value: UInt16(4096), forTagName: "Columns")
+        XCTAssertThrowsError(try DICOMDecompression.decompress(huge, from: item.transferSyntaxUID))
+
+        let extended = try dataSet()
+        try DICOMDecompression.decompress(extended, from: item.transferSyntaxUID, maximumLength: frames.count)
+        _ = try DICOMCompression.compress(extended, from: TransferSyntax.explicitVRLittleEndian, to: .jpegLSLossless, offsetTable: .extended)
+        XCTAssertNotNil(extended.element(forTagName: "ExtendedOffsetTable"))
+        try DICOMDecompression.decompress(extended, from: "1.2.840.10008.1.2.4.80")
+        XCTAssertNil(extended.element(forTagName: "ExtendedOffsetTable"))
+        XCTAssertNil(extended.element(forTagName: "ExtendedOffsetTableLengths"))
+    }
+
     func testStoreDecompressesWhenOnlyUncompressedIsAccepted() async throws {
         final class Storage: DICOMStorageService, @unchecked Sendable {
             let received = NIOLockedValueBox<[DICOMReceivedInstance]>([])
