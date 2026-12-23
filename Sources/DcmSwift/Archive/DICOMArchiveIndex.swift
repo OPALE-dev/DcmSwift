@@ -189,6 +189,10 @@ public protocol DICOMArchiveIndex: Sendable {
     ///   - collection: The collection of the documents, usually `.instances`.
     ///   - tag: The UID attribute of the entities, as 8 upper-case hexadecimal digits.
     ///   - uids: The values a document's UID attributes must hold, by tag; any value of each list.
+    ///     Two other keys may be given: Modality (`00080060`), which a document must hold, and, for
+    ///     studies, Modalities in Study (`00080061`), a Modality any document of the study holds.
+    ///     An index that does not list the entities by them returns nil, as for a document that
+    ///     holds one of the values of Modality among several.
     ///   - order: The metadata whose smallest value orders the entities, such as `location`.
     ///   - range: The positions of the entities of the page.
     func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],

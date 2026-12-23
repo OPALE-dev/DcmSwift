@@ -92,6 +92,13 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
             identifier("SERIES", with(series, ["StudyInstanceUID": "2.25.302.7.2"])),
             identifier("SERIES", with(series, ["Modality": "MR"])),
             identifier("SERIES", with(series, ["Modality": "MR", "PatientName": "D*"])),
+            identifier("SERIES", with(series, ["Modality": "MR\\CT"])),
+            identifier("SERIES", with(series, ["Modality": "M?"])),
+            identifier("STUDY", with(study, ["ModalitiesInStudy": "XX"])),
+            identifier("STUDY", with(study, ["ModalitiesInStudy": "CT", "Modality": "MR"])),
+            identifier("STUDY", with(study, ["ModalitiesInStudy": "CT", "PatientID": "PID7"])),
+            identifier("IMAGE", with(image, ["Modality": "PT"])),
+            identifier("IMAGE", image),
             identifier("PATIENT", patient),
             identifier("PATIENT", with(patient, ["PatientName": "*ANN"])),
             identifier("PATIENT", with(patient, ["PatientID": "PID5"])),
@@ -214,6 +221,45 @@ final class DcmSwiftSQLiteArchiveQueryTests: XCTestCase {
             XCTAssertTrue(beyond.matches.isEmpty)
             XCTAssertEqual(beyond.total, all.count)
         }
+    }
+
+    /// What the index lists without reading an instance (#503), and what it leaves to the services;
+    /// a document that breaks the rule of one value is seen although the check is kept.
+    func testEntitiesListedByModality() async throws {
+        let path = Self.temporaryPath()
+        defer { Self.remove(path) }
+        let index = try DICOMSQLiteArchiveIndex(path: path)
+        let archive = DICOMArchive(index: index, store: DICOMFileInstanceStore(directory: FileManager.default.temporaryDirectory))
+        var records = Self.records()
+        try await archive.index(records)
+        let options = DICOMArchiveServices(archive: archive).queryRetrieveOptions
+        for (level, keys, isListed) in [
+            ("STUDY", [:], true), ("STUDY", ["ModalitiesInStudy": "MR"], true), ("STUDY", ["ModalitiesInStudy": "M*"], false),
+            ("SERIES", ["Modality": "MR"], true), ("SERIES", ["Modality": "MR", "StudyDate": "2015-"], false),
+            ("STUDY", ["PatientID": "PID7"], false), ("PATIENT", [:], false),
+        ] as [(String, [String: String], Bool)] {
+            let found = try await archive.extendedFound(Self.identifier(level, keys), level: level, options: options)
+            XCTAssertEqual(found.listed != nil, isListed, "\(level) \(keys)")
+        }
+        // An instance of two modalities: the services read the instances, and answer as before.
+        records[0].attributes["Modality"] = "MR\\CT"
+        // Locations out of NFC order: by their bytes, in the index as in the services.
+        records[1].location = "/archive/e\u{301}.dcm"
+        records[2].location = "/archive/\u{E9}.dcm"
+        try await archive.index(Array(records[0..<3]))
+        let memory = DICOMArchive(index: DICOMMemoryArchiveIndex(), store: DICOMFileInstanceStore(directory: FileManager.default.temporaryDirectory))
+        try await memory.index(records)
+        let expected = try await Self.answers(memory)
+        let found = try await Self.answers(archive)
+        for (number, (lhs, rhs)) in zip(expected, found).enumerated() { XCTAssertEqual(lhs, rhs, "answer \(number)") }
+        let mixed = try await archive.extendedFound(Self.identifier("SERIES", ["Modality": "MR"]), level: "SERIES", options: options)
+        XCTAssertNil(mixed.listed)
+        // A document without a Study Instance UID, after the check of the others was kept.
+        let before = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<1)
+        XCTAssertNotNil(before)
+        try await index.save(DICOMArchiveDocument(id: "9.9", attributes: [:], metadata: ["location": "x"]), in: .instances)
+        let after = try await index.entities(in: .instances, identifiedBy: "0020000D", uids: [:], orderedBy: "location", range: 0..<1)
+        XCTAssertNil(after)
     }
 
     /// The resident memory of the process, in bytes; 0 where it cannot be read.

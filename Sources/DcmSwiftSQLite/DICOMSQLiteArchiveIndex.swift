@@ -583,33 +583,75 @@ public actor DICOMSQLiteArchiveIndex: DICOMArchiveIndex {
         return summaries
     }
 
+    /// The attributes, by collection, of which every document has exactly one value, in `checkedState`.
+    private var singleValued: Set<String> = []
+    private var checkedState: [Int64] = []
+
+    /// What changes with any write to the database, by this connection or another.
+    private func contentState() throws -> [Int64] {
+        let version = try prepare("PRAGMA data_version")
+        defer { release(version) }
+        return [try step(version) == SQLITE_ROW ? sqlite3_column_int64(version, 0) : 0, Int64(sqlite3_total_changes(db))]
+    }
+
     /// The metadata whose value ranks the documents of the UIDs: ``entities(in:identifiedBy:uids:orderedBy:range:)``
     /// orders by it alone.
     public static let rankedMetadata = "location"
 
     /// A page of the entities of a UID, read from `archive_uids` and its rank, without decoding a
-    /// document; nil for an `order` other than ``rankedMetadata``, or when a document of the
-    /// collection has not exactly one value of `tag` or of a key of `uids`.
+    /// document; nil for an `order` other than ``rankedMetadata``, when a document of the
+    /// collection has not exactly one value of `tag` or of a UID of `uids`, or when a document has
+    /// one of the values of Modality among several.
     public func entities(in collection: DICOMArchiveCollection, identifiedBy tag: String, uids: [String: [String]],
                          orderedBy order: String, range: Range<Int>) async throws -> DICOMArchiveEntityPage? {
         guard order == Self.rankedMetadata else { return nil }
+        let modality = "00080060", modalitiesInStudy = "00080061"
+        guard uids[modalitiesInStudy] == nil || tag == "0020000D" else { return nil }
+        if uids[modality] != nil || uids[modalitiesInStudy] != nil { try indexValuesIfNeeded() }
+        func json(_ values: [String]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self)
+        }
         // One value each: an entity is then what grouping the documents by `tag` would give.
+        // Checked once for each state of the database: a client reads its pages one after the other.
+        let state = try contentState()
+        if state != checkedState {
+            checkedState = state
+            singleValued = []
+        }
         let check = try prepare("SELECT 1 FROM archive_documents d WHERE d.collection=?1 AND (SELECT count(*) FROM archive_uids u WHERE u.collection=?1 AND u.id=d.id AND u.tag=?2)<>1 LIMIT 1")
         defer { release(check) }
-        for key in [tag] + uids.keys.sorted() {
+        for key in [tag] + uids.keys.sorted() where key != modality && key != modalitiesInStudy {
+            let name = collection.rawValue + "\u{0}" + key
+            if singleValued.contains(name) { continue }
             sqlite3_reset(check)
             sqlite3_clear_bindings(check)
             try bind(collection.rawValue, to: check, at: 1)
             try bind(key, to: check, at: 2)
             if try step(check) == SQLITE_ROW { return nil }
+            singleValued.insert(name)
+        }
+        if let values = uids[modality] {
+            let several = try prepare("SELECT 1 FROM archive_values v WHERE v.collection=?1 AND v.tag=?2 AND v.value IN (SELECT value FROM json_each(?3)) AND EXISTS (SELECT 1 FROM archive_values o INDEXED BY archive_values_document WHERE o.collection=v.collection AND o.id=v.id AND o.tag=v.tag AND o.value<>v.value) LIMIT 1")
+            defer { release(several) }
+            for (offset, text) in [collection.rawValue, modality, try json(values)].enumerated() { try bind(text, to: several, at: Int32(offset + 1)) }
+            if try step(several) == SQLITE_ROW { return nil }
         }
         var joins = "", texts: [String] = []
-        for (number, (key, values)) in uids.sorted(by: { $0.key < $1.key }).enumerated() {
+        for (number, (key, values)) in uids.sorted(by: { $0.key < $1.key }).enumerated() where key != modality && key != modalitiesInStudy {
             joins += " JOIN archive_uids c\(number) ON c\(number).collection=e.collection AND c\(number).id=e.id AND c\(number).tag=? AND c\(number).value IN (SELECT value FROM json_each(?))"
-            texts += [key, String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self)]
+            texts += [key, try json(values)]
         }
         texts += [collection.rawValue, tag]
-        let from = " FROM archive_uids e" + joins + " WHERE e.collection=? AND e.tag=?"
+        var conditions = " WHERE e.collection=? AND e.tag=?"
+        if let values = uids[modality] {
+            conditions += " AND e.id IN (SELECT v.id FROM archive_values v WHERE v.collection=? AND v.tag=? AND v.value IN (SELECT value FROM json_each(?)))"
+            texts += [collection.rawValue, modality, try json(values)]
+        }
+        if let values = uids[modalitiesInStudy] {
+            conditions += " AND e.value IN (SELECT s.value FROM archive_values v JOIN archive_uids s ON s.collection=v.collection AND s.id=v.id AND s.tag=? WHERE v.collection=? AND v.tag=? AND v.value IN (SELECT value FROM json_each(?)))"
+            texts += [tag, collection.rawValue, modality, try json(values)]
+        }
+        let from = " FROM archive_uids e" + joins + conditions
         func statement(_ sql: String) throws -> OpaquePointer {
             let statement = try prepare(sql)
             do {

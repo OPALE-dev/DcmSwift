@@ -338,7 +338,7 @@ public actor DICOMArchive {
         let unique = Self.levels[depth].unique
         var groups: [String: [Record]] = [:]
         var order: [String] = []
-        for record in candidates.sorted(by: { $0.location < $1.location }) {
+        for record in candidates.sorted(by: Self.locationPrecedes) {
             guard conditions.allSatisfy({ key, value in
                 DICOMQueryMatching.matches(record.attributes[key] ?? "", key: value, keyword: key)
             }) else { continue }
@@ -360,6 +360,24 @@ public actor DICOMArchive {
         /// unique key; nil when it does not compute them: they come from
         /// `groups` then, which hold every instance of their entities.
         var summaries: [String: DICOMArchiveEntitySummary]?
+        /// The unique keys of the entities an index listed, whose records are read with their
+        /// responses: `groups` is empty then.
+        var listed: [String]?
+
+        var count: Int { listed?.count ?? groups.count }
+    }
+
+    /// The order of locations: their UTF-8 bytes, as an index orders them.
+    static func locationPrecedes(_ lhs: Record, _ rhs: Record) -> Bool {
+        lhs.location.utf8.lexicographicallyPrecedes(rhs.location.utf8)
+    }
+
+    /// The Modalities in Study asked, when the index matches them by equality: empty without
+    /// the key, nil for a wild card.
+    static func literalModalities(_ identifier: DataSet) -> [String]? {
+        let values = identifier.textValues(forTag: "ModalitiesInStudy")?.filter { !$0.isEmpty } ?? []
+        guard !values.contains("*") else { return [] }
+        return values.contains { $0.contains("*") || $0.contains("?") } ? nil : values
     }
 
     /// The tag of the unique key of the entities of `level` the index may
@@ -463,21 +481,27 @@ public actor DICOMArchive {
 
     /// The groups of the entities of a page of `match(_:level:)`, and the number of entities,
     /// when the index lists the entities of the level: a study, series or instance query whose
-    /// conditions are UIDs (universal matching, or the UIDs of the levels above), matched
-    /// exactly by the index. Nil otherwise: every candidate instance is read then.
+    /// conditions are UIDs (universal matching, or the UIDs of the levels above), a Modality or
+    /// Modalities in Study without wild cards, matched exactly by the index. Nil otherwise: every candidate instance is read then.
     nonisolated func entityPage(_ identifier: DataSet, level: String,
                                 range: Range<Int>) async throws -> (groups: [[Record]], total: Int)? {
         guard let depth = Self.levels.firstIndex(where: { $0.level == level }), level != "PATIENT",
               let tag = Self.tags[Self.levels[depth].unique] else { return nil }
-        // Modalities in Study filters the studies after their summaries.
-        if level == "STUDY", let values = identifier.textValues(forTag: "ModalitiesInStudy")?.filter({ !$0.isEmpty }),
-           !values.isEmpty, !values.contains("*") { return nil }
         var uids: [String: [String]] = [:]
+        if level == "STUDY" {
+            guard let modalities = Self.literalModalities(identifier) else { return nil }
+            if !modalities.isEmpty { uids["00080061"] = modalities }
+        }
         var conditions: [(String, String)] = []
         for key in Self.levels[...depth].flatMap(\.keys) {
             guard let values = identifier.textValues(forTag: key) else { continue }
             let value = values.joined(separator: "\\")
             guard !value.isEmpty, value != "*" else { continue }
+            if key == "Modality", !value.contains(where: { "*?\\".contains($0) }) {
+                uids["00080060"] = [value]
+                conditions.append((key, value))
+                continue
+            }
             // UID list matching is equality (PS3.4 C.2.2.2.2): the index answers it exactly.
             guard let keyTag = Self.tags[key], DicomSpec.shared.vrForTag(withCode: keyTag.lowercased()) == .UI else { return nil }
             uids[keyTag] = value.split(separator: "\\").map(String.init)
@@ -491,7 +515,7 @@ public actor DICOMArchive {
             .init(path: [tag], vr: "UI", constraint: .equals(page.values)),
         ]))
         var groups: [String: [Record]] = [:]
-        for record in documents.map(Self.record).sorted(by: { $0.location < $1.location }) where conditions.allSatisfy({ key, value in
+        for record in documents.map(Self.record).sorted(by: Self.locationPrecedes) where conditions.allSatisfy({ key, value in
             DICOMQueryMatching.matches(record.attributes[key] ?? "", key: value, keyword: key)
         }) {
             groups[record.attributes[unique] ?? "", default: []].append(record)
@@ -644,8 +668,8 @@ public struct DICOMArchiveServices: DICOMStorageService, DICOMQueryService, DICO
                 var matches = found
                 var start = 0
                 do {
-                    while start < matches.groups.count, !Task.isCancelled {
-                        let end = min(start + DICOMArchive.responseBatch, matches.groups.count)
+                    while start < matches.count, !Task.isCancelled {
+                        let end = min(start + DICOMArchive.responseBatch, matches.count)
                         for response in try await archive.extendedResponses(&matches, keys, range: start..<end) {
                             continuation.yield(response)
                         }

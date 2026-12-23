@@ -178,6 +178,18 @@ public enum DICOMArchiveConformance {
                                                   orderedBy: "location", range: 0..<Int.max)
             try expect(series == DICOMArchiveEntityPage(values: [study + ".1", study + ".2", study + ".3"], total: 3),
                        "the series of a study: \(String(describing: series))")
+            // By a Modality, when the index lists them so.
+            if let found = try await index.entities(in: collection, identifiedBy: "0020000D", uids: ["00080060": ["MR", "NM"]],
+                                                    orderedBy: "location", range: 0..<Int.max) {
+                try expect(found == DICOMArchiveEntityPage(values: [other], total: 1), "the studies of a Modality: \(found)")
+            }
+            let several = try await index.entities(in: collection, identifiedBy: "0020000E", uids: ["00080060": ["PT"]],
+                                                   orderedBy: "location", range: 0..<Int.max)
+            try expect(several == nil, "a Modality held among several is left to the services")
+            if let found = try await index.entities(in: collection, identifiedBy: "0020000D", uids: ["00080061": ["PT"]],
+                                                    orderedBy: "location", range: 0..<Int.max) {
+                try expect(found == DICOMArchiveEntityPage(values: [study], total: 1), "the studies by Modalities in Study: \(found)")
+            }
         }
         guard let found = try await index.summaries(in: collection, groupedBy: "0020000D", values: [study, other, "9.9"]) else {
             return

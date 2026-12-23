@@ -157,22 +157,24 @@ extension DICOMArchive {
         }
         func ordered(_ groups: [String: [DICOMArchiveDocument]]) -> [[Record]] {
             groups.keys.sorted().compactMap { key in
-                let group = groups[key]!
-                guard group.contains(where: { matcher.match(object, against: $0.attributes) != nil }) else { return nil }
-                let sorted = group.sorted { ($0.metadata["location"] ?? "") < ($1.metadata["location"] ?? "") }
-                let matching = sorted.filter { matcher.match(object, against: $0.attributes) != nil }
-                let other = sorted.filter { matcher.match(object, against: $0.attributes) == nil }
-                return (matching + other).map(Self.record)
+                var matching: [Record] = [], other: [Record] = []
+                for document in groups[key]! {
+                    if matcher.match(object, against: document.attributes) != nil { matching.append(Self.record(document)) }
+                    else { other.append(Self.record(document)) }
+                }
+                guard !matching.isEmpty else { return nil }
+                return matching.sorted(by: Self.locationPrecedes) + other.sorted(by: Self.locationPrecedes)
             }
         }
         guard complete else {
             // The matching instances alone: the return keys are those of the
             // first one, the counts come from the index.
-            var groups: [String: [DICOMArchiveDocument]] = [:]
+            var groups: [String: [Record]] = [:]
             for document in candidates where matcher.match(object, against: document.attributes) != nil {
-                groups[key(Self.record(document)), default: []].append(document)
+                let record = Self.record(document)
+                groups[key(record), default: []].append(record)
             }
-            return ordered(groups)
+            return groups.sorted { $0.key < $1.key }.map { $0.value.sorted(by: Self.locationPrecedes) }
         }
         let ids = Set(candidates.filter { matcher.match(object, against: $0.attributes) != nil }
             .compactMap { Self.record($0).attributes[unique] })
@@ -198,6 +200,9 @@ extension DICOMArchive {
     /// instance is its own entity.
     nonisolated func extendedFound(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> Matches {
         let summarized = try await summarizes(level)
+        if summarized || level == "IMAGE", let listed = try await listedEntities(identifier, level: level, options: options) {
+            return Matches(level: level, groups: [], summaries: summarized ? [:] : nil, listed: listed)
+        }
         let groups = try await extendedEntities(identifier, level: level, options: options,
                                                 complete: !summarized && level != "IMAGE")
         var matches = Matches(level: level, groups: groups, summaries: summarized ? [:] : nil)
@@ -205,10 +210,51 @@ extension DICOMArchive {
         return matches
     }
 
+    /// The unique keys of the entities matching an identifier that selects a large part of an
+    /// archive, listed by the index without reading an instance: one whose only conditions are a
+    /// Modality or Modalities in Study without wild cards, or none. Nil otherwise: any other
+    /// condition narrows the instances to read by itself.
+    nonisolated func listedEntities(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [String]? {
+        guard let depth = Self.levels.firstIndex(where: { $0.level == level }), level != "PATIENT",
+              let tag = Self.tags[Self.levels[depth].unique] else { return nil }
+        var values: [String: [String]] = [:]
+        if level == "STUDY" {
+            guard let modalities = Self.literalModalities(identifier) else { return nil }
+            if !modalities.isEmpty { values["00080061"] = modalities }
+        }
+        for key in options.contains(.relational) ? Self.indexedKeys : Self.levels[...depth].flatMap(\.keys) where key != "TimezoneOffsetFromUTC" {
+            guard let asked = identifier.textValues(forTag: key), !DICOMQueryMatcher.isUniversal(asked) else { continue }
+            guard key == "Modality", asked.allSatisfy({ !$0.isEmpty && !$0.contains("*") && !$0.contains("?") }) else { return nil }
+            values["00080060"] = asked
+        }
+        return try await index.entities(in: .instances, identifiedBy: tag, uids: values, orderedBy: "location",
+                                        range: 0..<Int.max)?.values.sorted()
+    }
+
+    /// The records of listed entities that match the identifier, by entity and location.
+    private nonisolated func listedGroups(_ listed: ArraySlice<String>, _ identifier: DataSet, level: String) async throws -> [[Record]] {
+        guard !listed.isEmpty, let unique = Self.levels.first(where: { $0.level == level })?.unique, let tag = Self.tags[unique] else { return [] }
+        let modalities = identifier.textValues(forTag: "Modality").flatMap { DICOMQueryMatcher.isUniversal($0) ? nil : $0 }
+        let documents = try await index.documents(in: .instances, matching: DICOMQuery(conditions: [
+            .init(path: [tag], vr: "UI", constraint: .equals(Array(listed))),
+        ]))
+        var groups: [String: [Record]] = [:]
+        for record in documents.map(Self.record) {
+            if let modalities, !modalities.contains(record.attributes["Modality"] ?? "") { continue }
+            groups[record.attributes[unique] ?? "", default: []].append(record)
+        }
+        // An entity removed since it was listed has no response.
+        return listed.compactMap { groups[$0]?.sorted(by: Self.locationPrecedes) }
+    }
+
     /// The responses of the entities of `range`, their summaries read first.
     nonisolated func extendedResponses(_ matches: inout Matches, _ identifier: DataSet, range: Range<Int>) async throws -> [DataSet] {
         let level = matches.level
-        let page = range.clamped(to: 0..<matches.groups.count)
+        var page = range.clamped(to: 0..<matches.count)
+        if let listed = matches.listed {
+            matches.groups = try await listedGroups(listed[page], identifier, level: level)
+            page = 0..<matches.groups.count
+        }
         try await summarize(&matches, page)
         let requested = Set(identifier.allElements.map(\.name) + [Self.levels.first(where: { $0.level == level })!.unique])
         return matches.groups[page].map { group in
@@ -237,6 +283,6 @@ extension DICOMArchive {
 
     nonisolated func extendedFind(_ identifier: DataSet, level: String, options: DICOMQueryRetrieveOptions) async throws -> [DataSet] {
         var matches = try await extendedFound(identifier, level: level, options: options)
-        return try await extendedResponses(&matches, identifier, range: 0..<matches.groups.count)
+        return try await extendedResponses(&matches, identifier, range: 0..<matches.count)
     }
 }
