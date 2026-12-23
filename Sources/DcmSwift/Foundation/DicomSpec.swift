@@ -4275,6 +4275,8 @@ let xmlSpec = """
     <tag group=\"0400\" element=\"0510\" keyword=\"EncryptedContentTransferSyntaxUID\" vr=\"UI\" vm=\"1\">Encrypted Content Transfer Syntax UID</tag>
     <tag group=\"0400\" element=\"0520\" keyword=\"EncryptedContent\" vr=\"OB\" vm=\"1\">Encrypted Content</tag>
     <tag group=\"0400\" element=\"0550\" keyword=\"ModifiedAttributesSequence\" vr=\"SQ\" vm=\"1\">Modified Attributes Sequence</tag>
+    <tag group=\"0400\" element=\"0551\" keyword=\"NonconformingModifiedAttributesSequence\" vr=\"SQ\" vm=\"1\">Nonconforming Modified Attributes Sequence</tag>
+    <tag group=\"0400\" element=\"0552\" keyword=\"NonconformingDataElementValue\" vr=\"OB\" vm=\"1\">Nonconforming Data Element Value</tag>
     <tag group=\"0400\" element=\"0561\" keyword=\"OriginalAttributesSequence\" vr=\"SQ\" vm=\"1\">Original Attributes Sequence</tag>
     <tag group=\"0400\" element=\"0562\" keyword=\"AttributeModificationDateTime\" vr=\"DT\" vm=\"1\">Attribute Modification DateTime</tag>
     <tag group=\"0400\" element=\"0563\" keyword=\"ModifyingSystem\" vr=\"LO\" vm=\"1\">Modifying System</tag>

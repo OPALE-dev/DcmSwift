@@ -699,7 +699,9 @@ those `openssl cms` makes, with both key transports.
 | Values recorded | Top-level attributes compared by their encoding in Explicit VR Little Endian: those replaced or removed with their previous value, a Sequence whole when anything within it changed; those added with an empty value (PS3.3 C.12.1.1.9.1); nothing when nothing changed. The File Meta Information, Group Lengths, Data Set Trailing Padding, and the two trace Sequences are not compared |
 | Contributing Equipment Sequence (0018,A001) | One Item a contribution, after the Items present: Purpose of Reference Code Sequence (0040,A170) with a code of CID 7005 (109102 Processing, 109103 Modifying, 109104 De-identifying Equipment, or another given), Manufacturer, and, when given, Manufacturer's Model Name, Software Versions, Contribution DateTime, and Contribution Description |
 | Copy of an element | `DICOMModificationTrail.copy(_:)`: an element and its Items copied through their Explicit VR Little Endian encoding, sharing nothing with the original |
-| Not done | The Nonconforming Modified Attributes Sequence (0400,0551); attributes changed in the File Meta Information |
+| Previous values that do not conform to their VR or VM | Empty in the Modified Attributes Sequence, and their bytes in an Item of the Nonconforming Modified Attributes Sequence (0400,0551): Selector Attribute, Selector Value Number (1 for an attribute of a single Value, 0 for all the Values of the others), Selector Attribute Private Creator for a private one, and Nonconforming Data Element Value (0400,0552) (PS3.3 C.12.1.1.9.2) |
+| Private attributes | Recorded with their Private Creator, changed or not |
+| Not done | Nonconforming values within a Sequence, which stay in it; attributes changed in the File Meta Information |
 
 DCMTK `dcmdump` reads the files written with both Sequences, and the IOD
 validator finds nothing in them it did not find before.

@@ -104,6 +104,50 @@ final class DcmSwiftModificationTrailTests: XCTestCase {
         XCTAssertTrue(fresh.isEmpty, fresh.sorted().joined(separator: "\n"))
     }
 
+    /// PS3.3 C.12.1.1.9.2: the bytes of a value that does not conform, apart from the conforming ones.
+    func testANonconformingValueIsRecordedAsItsBytes() throws {
+        let original = try fixture()
+        XCTAssertNotNil(original.set(value: "ABDOMEN&PELVIS", forTagName: "BodyPartExamined"))
+        XCTAssertNotNil(original.set(value: "AXIAL\\lower", forTagName: "ImageType"))
+        for (number, vr, value) in [("0010", VR.VR.LO, "SYNTHETIC"), ("1001", .CS, "not a code"), ("1002", .LO, "fine")] {
+            let element = DataElement(withTag: DataTag(withGroup: "0019", element: number))
+            element.vr = vr
+            XCTAssertTrue(element.setValue(value))
+            original.add(element: element)
+        }
+        original.sortElements()
+        let modified = try reread(original)
+        XCTAssertNotNil(modified.set(value: "ABDOMEN", forTagName: "BodyPartExamined"))
+        XCTAssertNotNil(modified.set(value: "ORIGINAL\\PRIMARY", forTagName: "ImageType"))
+        XCTAssertNotNil(modified.set(value: "CORRECTED^NAME", forTagName: "PatientName"))
+        for element in modified.datasetElements where ["00191001", "00191002"].contains(element.tagCode()) {
+            _ = modified.remove(dataElement: element)
+        }
+
+        let recorded = try DICOMModificationTrail.recordOriginalAttributes(
+            of: original, in: modified, reason: .correct, modifyingSystem: "DicomiX")
+        XCTAssertEqual(recorded.map { $0.tagCode().uppercased() }, ["00080008", "00100010", "00180015", "00191001", "00191002"])
+
+        for syntax in [TransferSyntax.explicitVRLittleEndian, TransferSyntax.implicitVRLittleEndian] {
+            let read = try reread(modified, syntax)
+            let item = try XCTUnwrap(read.sequence(forTagName: "OriginalAttributesSequence")?.items.first)
+            XCTAssertEqual(item.elements.map { $0.tagCode() }, item.elements.map { $0.tagCode() }.sorted())
+            let values = try XCTUnwrap((item.elements.first { $0.tagCode() == "04000550" } as? DataSequence)?.items.first)
+            XCTAssertEqual(values.elements.map { $0.tagCode() },
+                           ["00080008", "00100010", "00180015", "00190010", "00191001", "00191002"], "with the Private Creator")
+            XCTAssertEqual(values.elements.map { $0.length > 0 }, [false, true, false, true, false, true], "empty when nonconforming")
+
+            let items = try XCTUnwrap((item.elements.first { $0.name == "NonconformingModifiedAttributesSequence" } as? DataSequence)?.items)
+            XCTAssertEqual(items.compactMap { $0.element(withName: "SelectorAttribute")?.data.map { Array($0) } },
+                           [[0x08, 0, 0x08, 0], [0x18, 0, 0x15, 0], [0x19, 0, 0x01, 0x10]])
+            XCTAssertEqual(items.map { $0.element(withName: "SelectorValueNumber")?.data.map { Array($0) } },
+                           [[0, 0], [1, 0], [1, 0]], "every Value of Image Type, the only one of the others")
+            XCTAssertEqual(items.map { $0.element(withName: "SelectorAttributePrivateCreator")?.textValues }, [nil, nil, ["SYNTHETIC"]])
+            XCTAssertEqual(items.map { $0.element(withName: "NonconformingDataElementValue")?.data.map { String(decoding: $0, as: UTF8.self) } },
+                           ["AXIAL\\lower ", "ABDOMEN&PELVIS", "not a code"])
+        }
+    }
+
     func testNothingIsRecordedWhenNothingChanged() throws {
         let modified = try fixture()
         modified.transferSyntax = TransferSyntax(TransferSyntax.implicitVRLittleEndian)

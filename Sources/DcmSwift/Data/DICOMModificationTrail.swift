@@ -150,6 +150,12 @@ public enum DICOMModificationTrail {
     /// Sequence (0400,0550), the date, the system, and the reason of the
     /// modification. Nothing is added when nothing changed.
     ///
+    /// A previous value that does not conform to its Value Representation or
+    /// Value Multiplicity is recorded as its bytes in the Nonconforming
+    /// Modified Attributes Sequence (0400,0551), and empty in the other (PS3.3
+    /// C.12.1.1.9.2). One within a Sequence stays in the Sequence. A private
+    /// attribute is recorded with its Private Creator.
+    ///
     /// - Parameters:
     ///   - original: The data set before the modification.
     ///   - modified: The data set after it, which receives the Item.
@@ -174,18 +180,38 @@ public enum DICOMModificationTrail {
         modifiedAttributes.length = -1
         modifiedAttributes.dataset = modified
         let values = newItem(in: modifiedAttributes)
-        for element in recorded {
+        var before: [String: DataElement] = [:]
+        for element in original.datasetElements { before[element.tagCode().lowercased()] = element }
+        var nonconforming: [(element: DataElement, value: Data)] = []
+        var kept = recorded
+        for (index, element) in recorded.enumerated() {
+            // What does not conform is recorded as bytes, and empty as an Attribute (PS3.3 C.12.1.1.9.1).
+            if let old = before[element.tagCode().lowercased()], !(old is DataSequence), isNonconforming(old), let value = old.data, !value.isEmpty {
+                nonconforming.append((old, value))
+                kept[index] = empty(like: element)
+            }
+            // A private Attribute goes with its Private Creator, changed or not.
+            if let creator = creatorTag(of: element), let found = before[creator] ?? modified.datasetElements.first(where: { $0.tagCode().lowercased() == creator }),
+               !kept.contains(where: { $0.tagCode().lowercased() == creator }) {
+                kept.append(try copy(found))
+            }
+        }
+        for element in kept.sorted(by: { $0.tagCode().lowercased() < $1.tagCode().lowercased() }) {
             element.parent = values
             element.dataset = modified
             values.elements.append(element)
         }
-        item.elements = [modifiedAttributes] + [
+        var sequences: [DataElement] = [modifiedAttributes]
+        if !nonconforming.isEmpty {
+            sequences.append(nonconformingAttributes(nonconforming, creators: before, in: item, modified))
+        }
+        item.elements = sequences + [
             text("0400", "0562", .DT, dicomDateTime(dateTime), in: item, modified),
             text("0400", "0563", .LO, String(modifyingSystem.prefix(64)), in: item, modified),
             text("0400", "0564", .LO, String(sourceOfPreviousValues.prefix(64)), in: item, modified),
             text("0400", "0565", .CS, reason.rawValue, in: item, modified),
         ].compactMap { $0 }
-        return recorded
+        return Array(kept.prefix(recorded.count))
     }
 
     /// Adds an Item for `equipment` to the Contributing Equipment Sequence
@@ -219,6 +245,53 @@ public enum DICOMModificationTrail {
         }
         elements.append(purpose)
         item.elements = elements.compactMap { $0 }.sorted { $0.tagCode() < $1.tagCode() }
+    }
+
+    // MARK: Nonconforming values
+
+    /// Whether a value of an element breaks the rules of its Value Representation or Value Multiplicity.
+    static func isNonconforming(_ element: DataElement) -> Bool {
+        DicomSpec.shared.validate(dataElement: element).contains {
+            switch $0.diagnostic.template {
+            case .invalidValue, .undecodableText, .fixedWidthLength, .vmMismatch: true
+            default: false
+            }
+        }
+    }
+
+    /// The Private Creator element of a private Attribute; nil for any other element, a Private Creator included.
+    private static func creatorTag(of element: DataElement) -> String? {
+        guard let group = Int(element.group, radix: 16), group % 2 == 1,
+              let number = Int(element.element, radix: 16), number >= 0x1000 else { return nil }
+        return String(format: "%04x00%02x", group, number >> 8)
+    }
+
+    /// The Nonconforming Modified Attributes Sequence (0400,0551): an Item an Attribute, which the Selector Attribute
+    /// Macro points to (PS3.3 10.17), with its original bytes.
+    private static func nonconformingAttributes(_ attributes: [(element: DataElement, value: Data)], creators: [String: DataElement],
+                                                in parent: DataItem, _ dataSet: DataSet) -> DataSequence {
+        let sequence = DataSequence(withTag: DataTag(withGroup: "0400", element: "0551"), parent: parent)
+        sequence.vr = .SQ
+        sequence.length = -1
+        sequence.dataset = dataSet
+        for (element, value) in attributes {
+            let item = newItem(in: sequence)
+            func made(_ group: String, _ number: String, _ vr: VR.VR, _ value: Any) -> DataElement? {
+                let made = DataElement(withTag: DataTag(withGroup: group, element: number), dataset: dataSet, parent: item)
+                made.vr = vr
+                return made.setValue(value) ? made : nil
+            }
+            // 1 for an Attribute of a single Value, 0 for every Value of the others.
+            let isSingle = DicomSpec.shared.vmForTag(withCode: element.tagCode()).map { $0 == "1" } ?? (element.valueMultiplicity <= 1)
+            let creator = creatorTag(of: element).flatMap { creators[$0]?.textValues?.first }
+            item.elements = [
+                made("0072", "0026", .AT, DataTag(withGroup: element.group, element: element.element)),
+                made("0072", "0028", .US, isSingle ? "1" : "0"),
+                creator.flatMap { text("0072", "0056", .LO, $0, in: item, dataSet) },
+                made("0400", "0552", .OB, value.count.isMultiple(of: 2) ? value : value + [0]),
+            ].compactMap { $0 }
+        }
+        return sequence
     }
 
     // MARK: Elements
